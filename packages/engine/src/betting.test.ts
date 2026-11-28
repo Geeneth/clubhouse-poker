@@ -1,12 +1,12 @@
 import { describe, expect, test } from "vitest";
 import {
-  applyAction, createDeck, createTable, legalActions, settleHand, shuffle, startHand,
+  applyAction, createDeck, createTable, legalActions, settleHand, shuffle, seededRandomInt, startHand,
   type Action, type HandState, type Seat,
 } from "./index";
 
 const blinds = { small: 5, big: 10 };
 const mk = (stacks: number[]): HandState =>
-  settleHand(startHand(createTable(stacks.map((stack, i): Seat => ({ id: `p${i}`, stack }))), shuffle(createDeck(), 7), blinds));
+  settleHand(startHand(createTable(stacks.map((stack, i): Seat => ({ id: `p${i}`, stack }))), shuffle(createDeck(), seededRandomInt(7)), blinds));
 const total = (h: HandState) => h.pot + h.players.reduce((s, p) => s + p.stack + p.bet, 0);
 const act = (h: HandState, id: string, a: Action): HandState => {
   const r = applyAction(h, id, a);

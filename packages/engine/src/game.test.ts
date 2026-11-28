@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  applyAction, createDeck, createTable, legalActions, nextHand, settleHand, settleShowdown, shuffle, startHand,
+  applyAction, createDeck, createTable, legalActions, nextHand, settleHand, settleShowdown, shuffle, seededRandomInt, startHand,
   TableError, type Action, type HandResult, type HandState, type Table,
 } from "./index";
 
@@ -19,7 +19,7 @@ const callDown: Strategy = (h) => (legalActions(h).some((a) => a.type === "check
 
 /** Start a hand on `t` with a fixed seed, play it with `pick`, and pay it out. */
 function play(t: Table, seed: number, pick: Strategy): { start: HandState; result: HandResult } {
-  const start = startHand(t, shuffle(createDeck(), seed), blinds);
+  const start = startHand(t, shuffle(createDeck(), seededRandomInt(seed)), blinds);
   let h = settleHand(start);
   while (h.stage === "betting") {
     const p = h.players.find((x) => x.seat === h.toAct)!;
@@ -86,7 +86,7 @@ describe("nextHand", () => {
     expect(total(t)).toBe(300);
 
     // No further hand can start.
-    expect(() => startHand(t, shuffle(createDeck(), 3), blinds)).toThrow(TableError);
+    expect(() => startHand(t, shuffle(createDeck(), seededRandomInt(3)), blinds)).toThrow(TableError);
   });
 
   test("busted seats get no cards, no blinds and never the button", () => {
@@ -95,7 +95,7 @@ describe("nextHand", () => {
       { id: "a", stack: 200 }, { id: "b", stack: 20 }, { id: "c", stack: 200 }, { id: "d", stack: 200 },
     ]);
     // Hand 1: button 0, SB b (seat 1), BB c. b shoves for 20 and everyone calls down.
-    let h = settleHand(startHand(t, shuffle(createDeck(), 1), blinds));
+    let h = settleHand(startHand(t, shuffle(createDeck(), seededRandomInt(1)), blinds));
     while (h.stage === "betting") {
       const p = h.players.find((x) => x.seat === h.toAct)!;
       const r = applyAction(h, p.id, p.id === "b" ? { type: "allIn" } : callDown(h));
@@ -151,7 +151,7 @@ describe("nextHand", () => {
 
   test("rejects a hand that is not paid out", () => {
     const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }]);
-    const h = settleHand(startHand(t, shuffle(createDeck(), 1), blinds));
+    const h = settleHand(startHand(t, shuffle(createDeck(), seededRandomInt(1)), blinds));
     expect(() => nextHand(t, h)).toThrow(TableError);
     const folded = applyAction(h, h.players.find((p) => p.seat === h.toAct)!.id, { type: "fold" });
     if (!folded.ok) throw new Error(folded.reason);

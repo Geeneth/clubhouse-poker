@@ -4,7 +4,7 @@
  */
 import { describe, expect, test } from "vitest";
 import {
-  applyAction, cardId, createDeck, createTable, legalActions, nextHand, settleHand, settleShowdown, shuffle, startHand,
+  applyAction, cardId, createDeck, createTable, legalActions, nextHand, settleHand, settleShowdown, shuffle, seededRandomInt, startHand,
   type Action, type HandResult, type HandState, type Seat,
 } from "./index";
 
@@ -16,7 +16,7 @@ const blinds = { small: 5, big: 10 };
  */
 function playHand(seats: readonly (Seat | null)[], seed: number, script: readonly [string, Action][]) {
   const table = createTable(seats);
-  const start = startHand(table, shuffle(createDeck(), seed), blinds);
+  const start = startHand(table, shuffle(createDeck(), seededRandomInt(seed)), blinds);
   let h: HandState = settleHand(start);
   const streets: string[] = [];
   for (const [id, action] of script) {
@@ -141,7 +141,7 @@ describe("full hands from the blinds to the payout", () => {
 
   test("legal actions along the way match the rules (heads-up, seed 2)", () => {
     const t = createTable([{ id: "ann", stack: 1000 }, { id: "bob", stack: 1000 }]);
-    let h = settleHand(startHand(t, shuffle(createDeck(), 2), blinds));
+    let h = settleHand(startHand(t, shuffle(createDeck(), seededRandomInt(2)), blinds));
     expect(legalActions(h)).toEqual([
       { type: "fold" }, { type: "call", amount: 5 }, { type: "raise", min: 20, max: 1000 }, { type: "allIn", amount: 995 },
     ]);
