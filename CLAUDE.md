@@ -19,7 +19,7 @@ Read `/context/vision.md` and `/context/spec.md` in full. They describe the game
 
 ## Branch
 
-We now use a develop branch: all ticket branches start from develop, and all pull requests go into develop. main is only updated by me, when I merge develop into it. Starting from an up-to-date develop, on a branch called develop-workflow, update CLAUDE.md to say this. The CI workflow already runs on pull requests into any branch, so leave it as it is. Open the PR into develop.
+All ticket branches start from an up-to-date `develop`, and all pull requests go into `develop`. Only Geeneth updates `main`, by merging `develop` into it.
 
 ## Repo layout
 
