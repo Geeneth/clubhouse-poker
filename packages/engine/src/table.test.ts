@@ -1,7 +1,9 @@
 import { describe, expect, test } from "vitest";
+import * as engine from "./index";
 import {
-  cardId, createDeck, createTable, dealNextStreet, nextButton, shuffle, startHand, tableAfterHand,
-  InvalidStackError, MAX_STACK, MAX_TABLE_CHIPS, TableError, type Seat, type Table,
+  applyAction, cardId, createDeck, createTable, dealNextStreet, legalActions, nextButton, nextHand, settleHand,
+  settleShowdown, shuffle, startHand,
+  InvalidStackError, MAX_STACK, MAX_TABLE_CHIPS, TableError, type HandState, type Seat, type Table,
 } from "./index";
 
 const blinds = { small: 5, big: 10 };
@@ -9,6 +11,19 @@ const deck = () => shuffle(createDeck(), 42);
 const players = (n: number, stack = 100): Seat[] => Array.from({ length: n }, (_, i) => ({ id: `p${i}`, stack }));
 const table = (n: number, stack = 100) => createTable(players(n, stack));
 const total = (h: ReturnType<typeof startHand>) => h.players.reduce((s, p) => s + p.stack + p.bet, 0);
+
+/** Play a hand where everyone folds to the big blind, pay it out, and return the next hand's table. */
+function foldAround(t: Table, start: HandState): Table {
+  let h = settleHand(start);
+  while (h.stage === "betting") {
+    const p = h.players.find((x) => x.seat === h.toAct)!;
+    const check = legalActions(h).some((a) => a.type === "check");
+    const r = applyAction(h, p.id, { type: check ? "check" : "fold" });
+    if (!r.ok) throw new Error(r.reason);
+    h = r.hand;
+  }
+  return nextHand(t, settleShowdown(h).hand).table;
+}
 
 describe("createTable", () => {
   test("accepts 2 to 8 players, rejects others", () => {
@@ -170,7 +185,7 @@ describe("button movement", () => {
     for (let i = 0; i < 5; i++) {
       const h = startHand(t, deck(), blinds);
       buttons.push(h.button);
-      t = tableAfterHand(t, h);
+      t = foldAround(t, h);
     }
     expect(buttons).toEqual([0, 1, 2, 0, 1]);
   });
@@ -186,7 +201,7 @@ describe("button movement", () => {
     for (let i = 0; i < 4; i++) {
       const h = startHand(t, deck(), blinds);
       buttons.push(h.button);
-      t = tableAfterHand(t, h);
+      t = foldAround(t, h);
     }
     expect(buttons).toEqual([0, 3, 4, 0]);
   });
@@ -194,7 +209,7 @@ describe("button movement", () => {
   test("blinds follow the button, and heads-up applies once players bust", () => {
     let t: Table = table(3);
     let h = startHand(t, deck(), blinds);
-    t = tableAfterHand(t, h);
+    t = foldAround(t, h);
     h = startHand(t, deck(), blinds); // button 1
     expect([h.smallBlindSeat, h.bigBlindSeat]).toEqual([2, 0]);
     // seat 2 busts: now heads-up between seats 0 and 1
@@ -203,7 +218,26 @@ describe("button movement", () => {
     h = startHand(t, deck(), blinds);
     expect(h.button).toBe(0);
     expect([h.smallBlindSeat, h.bigBlindSeat]).toEqual([0, 1]);
-    expect(nextButton(tableAfterHand(t, h))).toBe(1);
+    expect(nextButton(foldAround(t, h))).toBe(1);
+  });
+});
+
+describe("carrying a hand's result to the next hand (CLB-32)", () => {
+  test("tableAfterHand is gone, so nothing can drop a hand's stacks", () => {
+    expect("tableAfterHand" in engine).toBe(false);
+  });
+
+  test("after a folds preflop heads-up, the next table has a=99 and b=101", () => {
+    const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }]);
+    const h = settleHand(startHand(t, deck(), { small: 1, big: 2 }));
+    expect(h.players.find((p) => p.seat === h.toAct)!.id).toBe("a");
+    const folded = applyAction(h, "a", { type: "fold" });
+    if (!folded.ok) throw new Error(folded.reason);
+    const settled = settleShowdown(folded.hand).hand;
+    expect(settled.players.map((p) => [p.id, p.stack])).toEqual([["a", 99], ["b", 101]]);
+    const next = nextHand(t, settled).table;
+    expect(next.seats.map((s) => [s!.id, s!.stack])).toEqual([["a", 99], ["b", 101]]);
+    expect(next.button).toBe(h.button);
   });
 });
 
