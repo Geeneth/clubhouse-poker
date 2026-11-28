@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   applyAction, assertValidPlayerId, assertValidPlayerIds, createDeck, createTable, DuplicatePlayerIdError,
   InvalidPlayerIdError, isValidPlayerId, legalActions, MAX_PLAYER_ID_LENGTH, nextHand, settleHand,
-  settleShowdown, shuffle, startHand, TableError, type HandState, type Seat, type Table,
+  buildPots, settleShowdown, shuffle, startHand, TableError, type HandState, type Seat, type Table,
 } from "./index";
 
 const blinds = { small: 1, big: 2 };
@@ -114,6 +114,56 @@ describe("other entry points reject bad ids", () => {
     const done = shoveDown(t, 1).hand;
     const forged = { ...done, players: done.players.map((p, i) => (i === 0 ? { ...p, id: 1 as unknown as string } : p)) };
     expect(() => nextHand(t, forged)).toThrow(InvalidPlayerIdError);
+  });
+});
+
+describe("startHand and settleShowdown re-check ids of tables and hands built outside the engine", () => {
+  const deck = () => shuffle(createDeck(), 1);
+  const handBuilt = (...ids: unknown[]): Table => ({ seats: ids.map((id) => ({ id, stack: 2 }) as unknown as Seat), button: null });
+
+  test("regression: startHand rejects a hand-built table with two players called 'a' (it used to pay both)", () => {
+    expect(() => startHand(handBuilt("a", "a"), deck(), { small: 2, big: 2 })).toThrow(DuplicatePlayerIdError);
+  });
+
+  test("startHand rejects a hand-built table with a numeric id next to its string form", () => {
+    expect(() => startHand(handBuilt(1, "1"), deck(), { small: 2, big: 2 })).toThrow(InvalidPlayerIdError);
+    expect(() => startHand(handBuilt("1", 1), deck(), { small: 2, big: 2 })).toThrow(InvalidPlayerIdError);
+  });
+
+  test("startHand rejects every kind of bad id, and the error is a TableError", () => {
+    for (const bad of BAD_IDS) {
+      expect(() => startHand(handBuilt("a", bad), deck(), blinds)).toThrow(InvalidPlayerIdError);
+    }
+    expect(() => startHand(handBuilt("a", "a"), deck(), blinds)).toThrow(TableError);
+  });
+
+  test("startHand still accepts a valid hand-built table", () => {
+    expect(startHand(handBuilt("a", "b"), deck(), blinds).players.map((p) => p.id).sort()).toEqual(["a", "b"]);
+  });
+
+  const ready = settleHand(startHand(handBuilt("a", "b"), deck(), { small: 2, big: 2 }));
+  const forge = (ids: unknown[]): HandState =>
+    ({ ...ready, players: ready.players.map((p, i) => ({ ...p, id: ids[i] as string })) });
+
+  test("settleShowdown rejects a forged hand with duplicate ids before paying anything", () => {
+    expect(ready.stage).toBe("showdown");
+    expect(() => settleShowdown(forge(["a", "a"]))).toThrow(DuplicatePlayerIdError);
+  });
+
+  test("settleShowdown rejects a forged hand with an invalid id", () => {
+    for (const bad of BAD_IDS) expect(() => settleShowdown(forge(["a", bad]))).toThrow(InvalidPlayerIdError);
+  });
+
+  test("buildPots rejects duplicate and invalid ids", () => {
+    const pl = (id: unknown) => ({ id: id as string, contributed: 2, status: "allIn" as const });
+    expect(() => buildPots([pl("a"), pl("a")])).toThrow(DuplicatePlayerIdError);
+    expect(() => buildPots([pl("a"), pl(1)])).toThrow(InvalidPlayerIdError);
+    expect(buildPots([pl("a"), pl("b")])).toEqual([{ amount: 4, eligible: ["a", "b"] }]);
+  });
+
+  test("the valid version of the probe hand conserves chips", () => {
+    const res = settleShowdown(ready);
+    expect(res.hand.players.reduce((s, p) => s + p.stack, 0)).toBe(4);
   });
 });
 

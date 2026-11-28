@@ -235,7 +235,8 @@ function checkDeck(deck: Deck): void {
 /**
  * Start a hand: move the button, post blinds, deal two hole cards to each active player.
  * Every seated stack must be a whole number from 0 (busted) to MAX_TABLE_CHIPS, and the table
- * total at most MAX_TABLE_CHIPS (otherwise InvalidStackError).
+ * total at most MAX_TABLE_CHIPS (otherwise InvalidStackError). Seated ids must be valid and unique
+ * (otherwise InvalidPlayerIdError / DuplicatePlayerIdError).
  * The (already shuffled) deck is passed in, so this stays pure.
  * Heads-up, the dealer posts the small blind and acts first preflop.
  * No burn cards are used.
@@ -244,6 +245,8 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
   if (!isChips(blinds.small) || !isChips(blinds.big) || blinds.small < 1 || blinds.big < blinds.small) {
     throw new TableError("Blinds must be positive integers with big >= small");
   }
+  // Tables can be built outside createTable, so the seated ids are checked again here.
+  assertValidPlayerIds(table.seats.filter((x): x is Seat => x !== null).map((x) => x.id));
   checkTableStacks(table);
   checkDeck(deck);
   const button = nextButton(table);
