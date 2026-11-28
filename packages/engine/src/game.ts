@@ -1,4 +1,4 @@
-import { assertValidPlayerId, TableError, type HandState, type Seat, type Table } from "./table";
+import { assertValidPlayerId, assertValidTable, TableError, type HandState, type Seat, type Table } from "./table";
 
 /** What a finished hand leaves behind for the next one. */
 export interface NextHand {
@@ -20,10 +20,11 @@ const total = (seats: readonly (Seat | null)[]): number => seats.reduce((s, p) =
 /**
  * Turn a paid-out hand (stage "complete", from settleShowdown) into the table for the next hand.
  * `table` must be the table the hand was started from. Pure: returns a new table.
- * Throws a TableError if the hand is not finished or does not belong to this table
- * (InvalidPlayerIdError if a player id in the hand is not a valid id).
+ * Throws a TableError if the table is malformed (see assertValidTable), the hand is not finished
+ * or it does not belong to this table (InvalidPlayerIdError if a player id in the hand is not a valid id).
  */
 export function nextHand(table: Table, hand: HandState): NextHand {
+  assertValidTable(table);
   if (hand.stage !== "complete") {
     throw new TableError(`The hand must be paid out before the next one (stage is "${hand.stage}")`);
   }

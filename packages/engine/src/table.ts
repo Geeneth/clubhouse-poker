@@ -94,19 +94,35 @@ const isInPlayStack = (n: unknown): n is number =>
   typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= MAX_TABLE_CHIPS;
 
 /**
- * Check the stacks of a table handed to startHand. Tables can be built outside createTable (for the
- * next hand), so every stack is checked again here; the total is capped so chip arithmetic stays exact.
+ * Check a table handed to startHand or nextHand. Tables can be built outside createTable (for the
+ * next hand, a rebuy or a new player), so everything createTable checks is checked again here:
+ * at most MAX_PLAYERS seats and 2 to 8 seated players (TableError), valid and unique ids
+ * (InvalidPlayerIdError / DuplicatePlayerIdError), and stacks that are whole numbers from 0 (busted)
+ * to MAX_TABLE_CHIPS with a table total of at most MAX_TABLE_CHIPS (InvalidStackError), so chip
+ * arithmetic stays exact. Unlike createTable, a stack of 0 (busted) is allowed.
  */
-function checkTableStacks(table: Table): void {
+export function assertValidTable(table: Table): void {
+  if (typeof table !== "object" || table === null || !Array.isArray(table.seats)) {
+    throw new TableError("A table must have a seats array");
+  }
+  if (table.seats.length > MAX_PLAYERS) {
+    throw new TableError(`A table has at most ${MAX_PLAYERS} seats, got ${table.seats.length}`);
+  }
+  const seated = table.seats.filter((s): s is Seat => s !== null);
+  if (seated.length < MIN_PLAYERS || seated.length > MAX_PLAYERS) {
+    throw new TableError(`A table needs ${MIN_PLAYERS} to ${MAX_PLAYERS} players, got ${seated.length}`);
+  }
+  for (const s of seated) {
+    if (typeof s !== "object") throw new TableError("Every seat must be a player or null");
+  }
+  assertValidPlayerIds(seated.map((s) => s.id));
   let total = 0;
-  table.seats.forEach((s, i) => {
-    if (!s) return;
-    const id = typeof s.id === "string" ? s.id : `seat ${i}`;
+  for (const s of seated) {
     if (!isInPlayStack(s.stack)) {
-      throw new InvalidStackError(id, s.stack, `a whole number from 0 to ${fmt(MAX_TABLE_CHIPS)}`);
+      throw new InvalidStackError(s.id, s.stack, `a whole number from 0 to ${fmt(MAX_TABLE_CHIPS)}`);
     }
     total += s.stack;
-  });
+  }
   if (total > MAX_TABLE_CHIPS) {
     throw new InvalidStackError("the table", total, `a total of at most ${fmt(MAX_TABLE_CHIPS)} chips`);
   }
@@ -234,9 +250,8 @@ function checkDeck(deck: Deck): void {
 
 /**
  * Start a hand: move the button, post blinds, deal two hole cards to each active player.
- * Every seated stack must be a whole number from 0 (busted) to MAX_TABLE_CHIPS, and the table
- * total at most MAX_TABLE_CHIPS (otherwise InvalidStackError). Seated ids must be valid and unique
- * (otherwise InvalidPlayerIdError / DuplicatePlayerIdError).
+ * The table is checked first with assertValidTable: at most 8 seats, 2 to 8 seated players,
+ * valid unique ids, and stacks that are whole numbers from 0 (busted) to MAX_TABLE_CHIPS.
  * The (already shuffled) deck is passed in, so this stays pure.
  * Heads-up, the dealer posts the small blind and acts first preflop.
  * No burn cards are used.
@@ -245,9 +260,8 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
   if (!isChips(blinds.small) || !isChips(blinds.big) || blinds.small < 1 || blinds.big < blinds.small) {
     throw new TableError("Blinds must be positive integers with big >= small");
   }
-  // Tables can be built outside createTable, so the seated ids are checked again here.
-  assertValidPlayerIds(table.seats.filter((x): x is Seat => x !== null).map((x) => x.id));
-  checkTableStacks(table);
+  // Tables can be built outside createTable, so the whole table is checked again, before dealing.
+  assertValidTable(table);
   checkDeck(deck);
   const button = nextButton(table);
   const seatCount = table.seats.length;
