@@ -165,7 +165,10 @@ export interface HandSeat {
   readonly status: "active" | "allIn" | "folded";
   /** Total chips put in over the whole hand (all streets, blinds included). CLB-17 builds pots from this. */
   readonly contributed: number;
-  /** True if this player may still raise (they have not acted since the last full raise). */
+  /**
+   * True if this player may still raise: they have not acted yet this street, or since they last acted
+   * they face at least a full raise (one full raise, or short all-ins that add up to one, CLB-42).
+   */
   readonly raiseOpen: boolean;
   readonly hole: readonly [Card, Card];
 }

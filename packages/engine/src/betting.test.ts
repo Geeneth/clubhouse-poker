@@ -459,3 +459,112 @@ describe("a bet or raise must go past the current bet (CLB-36)", () => {
     expect(checked).toBeGreaterThan(1000);
   });
 });
+
+describe("short all-ins that add up to a full raise reopen betting (CLB-42)", () => {
+  const seat = (stacks: Record<string, number>): HandState =>
+    settleHand(startHand(createTable(Object.entries(stacks).map(([id, stack]) => ({ id, stack }))), shuffle(createDeck(), seededRandomInt(7)), blinds));
+  /** Ticket setup: a 1000, b 160, c 210, d 1000, blinds 5/10, button a; limp to the flop, then b and c check and d bets 100. */
+  const flopBet = (): HandState => {
+    let h = seat({ a: 1000, b: 160, c: 210, d: 1000 });
+    for (const id of ["d", "a", "b"]) h = act(h, id, { type: "call" });
+    h = act(h, "c", { type: "check" });
+    expect(h.street).toBe("flop");
+    h = act(h, "b", { type: "check" });
+    h = act(h, "c", { type: "check" });
+    return act(h, "d", { type: "bet", amount: 100 });
+  };
+
+  test("ticket repro: d bets 100, a calls, b all-in 150, c all-in 200: d and a may re-raise", () => {
+    let h = act(flopBet(), "a", { type: "call" });
+    h = act(h, "b", { type: "allIn" });
+    expect(h.currentBet).toBe(150);
+    h = act(h, "c", { type: "allIn" });
+    expect(h.currentBet).toBe(200);
+    expect(h.minRaise).toBe(100); // the last full raise (d's bet) stays the minimum raise
+    expect(who(h)).toBe("d");
+    expect(types(h)).toEqual(["fold", "call", "raise", "allIn"]);
+    expect(find(h, "raise")).toEqual({ type: "raise", min: 300, max: 990 });
+    const total0 = total(h);
+    h = act(h, "d", { type: "raise", amount: 300 });
+    expect(total(h)).toBe(total0);
+    expect(who(h)).toBe("a");
+    expect(types(h)).toEqual(["fold", "call", "raise", "allIn"]);
+  });
+
+  test("ticket repro: a (who called 100) is reopened too, and can raise after d calls", () => {
+    let h = act(flopBet(), "a", { type: "call" });
+    h = act(h, "b", { type: "allIn" });
+    h = act(h, "c", { type: "allIn" });
+    h = act(h, "d", { type: "call" });
+    expect(who(h)).toBe("a");
+    expect(types(h)).toEqual(["fold", "call", "raise", "allIn"]);
+    expect(act(h, "a", { type: "raise", amount: 300 }).currentBet).toBe(300);
+  });
+
+  test("a single short all-in alone still does not reopen betting", () => {
+    let h = act(flopBet(), "a", { type: "call" });
+    h = act(h, "b", { type: "allIn" }); // 150: 50 over d's 100, short
+    h = act(h, "c", { type: "fold" });
+    expect(who(h)).toBe("d");
+    expect(types(h)).toEqual(["fold", "call"]);
+    expect(applyAction(h, "d", { type: "raise", amount: 250 }).ok).toBe(false);
+    h = act(h, "d", { type: "call" });
+    expect(who(h)).toBe("a");
+    expect(types(h)).toEqual(["fold", "call"]);
+  });
+
+  test("a player who acted between the two short all-ins faces only one of them and is not reopened", () => {
+    // Button e; flop order d, b, a, c, e. d bets 100, b all-in 150 (short), a calls 150, c all-in 200 (short).
+    // d faces +100 since acting (reopened); a faces only c's +50 (not reopened).
+    let h = seat({ e: 1000, d: 1000, b: 160, a: 1000, c: 210 });
+    for (const id of ["a", "c", "e", "d"]) h = act(h, id, { type: "call" });
+    h = act(h, "b", { type: "check" });
+    expect(h.street).toBe("flop");
+    h = act(h, "d", { type: "bet", amount: 100 });
+    h = act(h, "b", { type: "allIn" }); // 150
+    h = act(h, "a", { type: "call" }); // a now at 150
+    h = act(h, "c", { type: "allIn" }); // 200
+    h = act(h, "e", { type: "fold" });
+    expect(who(h)).toBe("d");
+    expect(types(h)).toEqual(["fold", "call", "raise", "allIn"]);
+    h = act(h, "d", { type: "call" });
+    expect(who(h)).toBe("a");
+    expect(types(h)).toEqual(["fold", "call"]);
+    expect(applyAction(h, "a", { type: "raise", amount: 300 }).ok).toBe(false);
+  });
+
+  test("three short all-ins reopen betting only once they add up to a full raise", () => {
+    // Flop order after the button p0: p1..p4. p1 bets 100; p2, p3, p4 are short and go all-in for +40 each.
+    let h = seat({ p0: 1000, p1: 1000, p2: 150, p3: 190, p4: 230 });
+    for (const id of ["p3", "p4", "p0", "p1"]) h = act(h, id, { type: "call" });
+    h = act(h, "p2", { type: "check" });
+    expect(h.street).toBe("flop");
+    h = act(h, "p1", { type: "bet", amount: 100 });
+    h = act(h, "p2", { type: "allIn" }); // 140
+    h = act(h, "p3", { type: "allIn" }); // 180: +80 over p1's bet, still short
+    expect(h.currentBet).toBe(180);
+    expect(who(h)).toBe("p4");
+    h = act(h, "p4", { type: "allIn" }); // 220: +120 over p1's bet, a full raise in total
+    expect(h.currentBet).toBe(220);
+    expect(h.minRaise).toBe(100);
+    expect(who(h)).toBe("p0");
+    expect(types(h)).toEqual(["fold", "call", "raise", "allIn"]); // p0 has not acted on the flop yet
+    h = act(h, "p0", { type: "call" });
+    expect(who(h)).toBe("p1");
+    expect(types(h)).toEqual(["fold", "call", "raise", "allIn"]);
+    expect(find(h, "raise")).toEqual({ type: "raise", min: 320, max: 990 });
+  });
+
+  test("two short all-ins that do not add up to a full raise do not reopen betting", () => {
+    let h = seat({ p0: 1000, p1: 1000, p2: 150, p3: 190, p4: 230 });
+    for (const id of ["p3", "p4", "p0", "p1"]) h = act(h, id, { type: "call" });
+    h = act(h, "p2", { type: "check" });
+    h = act(h, "p1", { type: "bet", amount: 100 });
+    h = act(h, "p2", { type: "allIn" }); // 140
+    h = act(h, "p3", { type: "allIn" }); // 180: +80 in total
+    h = act(h, "p4", { type: "fold" });
+    h = act(h, "p0", { type: "call" });
+    expect(who(h)).toBe("p1");
+    expect(types(h)).toEqual(["fold", "call"]);
+  });
+});

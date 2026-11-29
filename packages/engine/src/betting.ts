@@ -173,12 +173,18 @@ export function applyAction(hand: HandState, id: string, action: Action): Action
       const stack = x.stack - added;
       return { ...x, stack, bet: to, contributed: x.contributed + added, status: stack === 0 ? ("allIn" as const) : x.status, raiseOpen: false };
     }
-    return fullRaise && x.status === "active" ? { ...x, raiseOpen: true } : x;
+    // Betting reopens for a player who already acted once they face at least a full raise since they
+    // last acted. Their bet on this street is the level they last acted at, so `to - x.bet` adds up every
+    // raise since then: several short all-ins together reopen it (TDA rule, CLB-42), one alone does not.
+    // A full raise always reopens it (x.bet <= currentBet, so to - x.bet >= size).
+    return raised && x.status === "active" && !x.raiseOpen && to - x.bet >= hand.minRaise ? { ...x, raiseOpen: true } : x;
   });
   const next: HandState = {
     ...hand,
     players,
     currentBet: Math.max(hand.currentBet, to),
+    // Only a single full raise changes the minimum raise. When short all-ins add up to reopen the betting,
+    // the minimum raise stays the last full raise (not decided by the spec; CLB-42 chose this, easy to change).
     minRaise: fullRaise ? size : hand.minRaise,
   };
   return { ok: true, hand: settleHand({ ...next, toAct: nextIn(next, p.seat, (x) => needsToAct(next, x)) }) };
