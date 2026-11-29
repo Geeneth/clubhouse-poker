@@ -61,7 +61,8 @@ describe("nextHand", () => {
     // b's pair beats a's high card for the 100 side pot, and b's uncalled 50 comes back.
     const h1 = play(t, 1, shove);
     expect([h1.start.button, h1.start.smallBlindSeat, h1.start.bigBlindSeat]).toEqual([0, 2, 3]);
-    expect(h1.result.winnings).toEqual(new Map([["c", 150], ["b", 150]]));
+    expect(h1.result.winnings).toEqual(new Map([["c", 150], ["b", 100]]));
+    expect(h1.result.returned).toEqual(new Map([["b", 50]]));
     const n1 = nextHand(t, h1.result.hand);
     t = n1.table;
     expect(stacks(t)).toEqual([0, null, 150, 150]);
@@ -174,5 +175,108 @@ describe("nextHand", () => {
     const before = JSON.stringify([t, result.hand]);
     nextHand(t, result.hand);
     expect(JSON.stringify([t, result.hand])).toBe(before);
+  });
+});
+
+describe("nextHand only accepts a hand started from the table it is given (CLB-35)", () => {
+  const small = { small: 1, big: 2 };
+  /** Start a 1/2 hand on `t`, let whoever acts first fold, and pay it out. */
+  function foldFirst(t: Table, seed: number): HandState {
+    let h = settleHand(startHand(t, shuffle(createDeck(), seededRandomInt(seed)), small));
+    const p = h.players.find((x) => x.seat === h.toAct)!;
+    const r = applyAction(h, p.id, { type: "fold" });
+    if (!r.ok) throw new Error(r.reason);
+    h = r.hand;
+    return settleShowdown(h).hand;
+  }
+  const view = (t: Table) => ({ a: t.seats[0]!.stack, b: t.seats[1]!.stack, button: t.button });
+
+  function chain() {
+    const t1 = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }]);
+    const s1 = foldFirst(t1, 1);
+    const t2 = nextHand(t1, s1).table;
+    const s2 = foldFirst(t2, 2);
+    const t3 = nextHand(t2, s2).table;
+    return { t1, s1, t2, s2, t3 };
+  }
+
+  test("the normal chain t1 -> t2 -> t3 still works", () => {
+    const { t2, t3 } = chain();
+    expect(view(t2)).toEqual({ a: 99, b: 101, button: 0 });
+    expect(view(t3)).toEqual({ a: 100, b: 100, button: 1 });
+  });
+
+  test("the ticket's repro: a newer hand against an older table throws", () => {
+    const { t1, s2 } = chain();
+    // Before the fix this returned {a:100, b:100, button:1}.
+    expect(() => nextHand(t1, s2)).toThrow(TableError);
+  });
+
+  test("the ticket's repro: an old hand against a newer table with the same stacks throws", () => {
+    const { s1, t3 } = chain();
+    // t3 {a:100, b:100, button:1} has the same stacks and next button as t1 {button:null}, so only
+    // startingButton tells them apart. Before the fix this returned {a:99, b:101, button:0}.
+    expect(s1.startingButton).toBeNull();
+    expect(() => nextHand(t3, s1)).toThrow(TableError);
+  });
+
+  test("startHand records the table's button before the hand as startingButton", () => {
+    const { t1, s1, t2, s2 } = chain();
+    expect(startHand(t1, shuffle(createDeck(), seededRandomInt(1)), small).startingButton).toBe(t1.button);
+    expect(s1.startingButton).toBeNull();
+    expect(s2.startingButton).toBe(t2.button);
+    expect(t2.button).toBe(0);
+  });
+
+  test("a hand whose startingButton was changed is rejected", () => {
+    const { t2, s2 } = chain();
+    expect(() => nextHand(t2, { ...s2, startingButton: null })).toThrow(TableError);
+    expect(() => nextHand(t2, { ...s2, startingButton: 1 })).toThrow(TableError);
+  });
+
+  test("applying the same result twice is rejected", () => {
+    const { s2, t3 } = chain();
+    expect(() => nextHand(t3, s2)).toThrow(TableError);
+  });
+
+  test("startHand records each player's stack before blinds as startingStack", () => {
+    const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 70 }, { id: "c", stack: 1 }]);
+    const h = startHand(t, shuffle(createDeck(), seededRandomInt(3)), blinds);
+    expect(h.players.map((p) => [p.id, p.startingStack])).toEqual([["a", 100], ["b", 70], ["c", 1]]);
+    // It stays the same through the hand and the payout.
+    const done = play(t, 3, shove).result.hand;
+    expect(done.players.map((p) => p.startingStack)).toEqual([100, 70, 1]);
+  });
+
+  test("a hand whose button was changed is rejected", () => {
+    const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }, { id: "c", stack: 100 }]);
+    const done = play(t, 4, fold).result.hand;
+    expect(() => nextHand(t, { ...done, button: (done.button + 1) % 3 })).toThrow(TableError);
+    expect(nextHand(t, done).table.button).toBe(done.button);
+  });
+
+  test("a table whose button was moved is rejected", () => {
+    const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }, { id: "c", stack: 100 }]);
+    const done = play(t, 5, fold).result.hand;
+    expect(() => nextHand({ ...t, button: 0 }, done)).toThrow(TableError);
+  });
+
+  test("a hand with a changed starting stack is rejected, even with the same chip total", () => {
+    const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }]);
+    const done = play(t, 6, fold).result.hand;
+    const forged: HandState = {
+      ...done,
+      players: done.players.map((p, i) => ({ ...p, startingStack: p.startingStack + (i === 0 ? 1 : -1) })),
+    };
+    expect(() => nextHand(t, forged)).toThrow(TableError);
+  });
+
+  test("a hand missing a player who had chips at this table is rejected", () => {
+    const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }, { id: "c", stack: 100 }]);
+    const done = play(t, 7, fold).result.hand;
+    // Drop a player who neither posted a blind nor won anything, so the chip total still matches.
+    const idle = done.players.find((p) => p.stack === p.startingStack)!;
+    const forged: HandState = { ...done, players: done.players.filter((p) => p !== idle) };
+    expect(() => nextHand(t, forged)).toThrow(TableError);
   });
 });

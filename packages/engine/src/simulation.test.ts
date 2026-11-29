@@ -367,7 +367,17 @@ function checkResult(before: HandState, result: HandResult, ctx: HandContext, se
   for (const award of result.awards) {
     check(award.pot.eligible.every((id) => live.some((p) => p.id === id)), 6, `a pot lists a folded player as eligible: ${award.pot.eligible}`);
   }
-  check(result.awards.reduce((s, a) => s + a.pot.amount, 0) === before.players.reduce((s, p) => s + p.contributed, 0), 5, "the pots do not add up to everything put in");
+  // Uncalled chips (CLB-30): only the top contributor's excess over the next-highest contribution comes back.
+  const byContribution = [...before.players].sort((a, b) => b.contributed - a.contributed);
+  const excess = byContribution[0]!.contributed - (byContribution[1]?.contributed ?? 0);
+  const expectedReturned = excess > 0 && byContribution[0]!.status !== "folded" ? [[byContribution[0]!.id, excess]] : [];
+  check(JSON.stringify([...result.returned]) === JSON.stringify(expectedReturned), 5, `returned ${JSON.stringify([...result.returned])}, expected ${JSON.stringify(expectedReturned)}`);
+  const returnedTotal = [...result.returned.values()].reduce((s, n) => s + n, 0);
+  check(result.awards.reduce((s, a) => s + a.pot.amount, 0) + returnedTotal === before.players.reduce((s, p) => s + p.contributed, 0), 5, "the pots and returned chips do not add up to everything put in");
+  for (const [id, n] of result.winnings) {
+    const fromPots = result.awards.reduce((s, a) => s + (a.payouts.get(id) ?? 0), 0);
+    check(n === fromPots, 5, `${id} won ${n} but the pots paid them ${fromPots} (returned chips must not count as won)`);
+  }
   const revealed = result.revealed.map((r) => r.id).sort();
   check(JSON.stringify(revealed) === JSON.stringify(showdown ? live.map((p) => p.id).sort() : []), 22, `revealed ${revealed} (showdown: ${showdown})`);
 }
