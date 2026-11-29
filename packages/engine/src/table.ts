@@ -1,4 +1,4 @@
-import { cardId, type Card } from "./cards";
+import { cardId, isValidCard, type Card } from "./cards";
 import { deal, type Deck } from "./deck";
 
 export const MIN_PLAYERS = 2;
@@ -249,7 +249,8 @@ export function nextButton(table: Table): number {
 }
 
 function checkDeck(deck: Deck): void {
-  if (deck.length !== 52 || new Set(deck.map(cardId)).size !== 52) {
+  // The deck may come from outside TypeScript (null, undefined, non-cards), so check its shape before reading it.
+  if (!Array.isArray(deck) || deck.length !== 52 || !deck.every(isValidCard) || new Set(deck.map(cardId)).size !== 52) {
     throw new TableError("A hand needs a fresh, complete 52-card deck");
   }
 }
@@ -263,6 +264,9 @@ function checkDeck(deck: Deck): void {
  * No burn cards are used.
  */
 export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
+  if (typeof blinds !== "object" || blinds === null) {
+    throw new TableError("Blinds must be an object with small and big amounts");
+  }
   if (!isChips(blinds.small) || !isChips(blinds.big) || blinds.small < 1 || blinds.big < blinds.small) {
     throw new TableError("Blinds must be positive integers with big >= small");
   }
