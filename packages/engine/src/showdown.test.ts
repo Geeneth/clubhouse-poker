@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  applyAction, buildPots, createDeck, createTable, settleHand, settleShowdown, shuffle, seededRandomInt, startHand,
+  applyAction, buildPots, uncalledChips, createDeck, createTable, settleHand, settleShowdown, shuffle, seededRandomInt, startHand,
   type Action, type Card, type HandState, type Seat,
 } from "./index";
 
@@ -26,11 +26,12 @@ describe("buildPots", () => {
     expect(buildPots([P("a", 50), P("b", 50), P("c", 50)])).toEqual([{ amount: 150, eligible: ["a", "b", "c"] }]);
   });
   test("three-way all-in with different stacks makes a main pot and two side pots", () => {
+    // c's 120 above b's 80 is uncalled: it is returned, not a pot (CLB-30).
     expect(buildPots([P("a", 30), P("b", 80), P("c", 200)])).toEqual([
       { amount: 90, eligible: ["a", "b", "c"] },
       { amount: 100, eligible: ["b", "c"] },
-      { amount: 120, eligible: ["c"] },
     ]);
+    expect(uncalledChips([P("a", 30), P("b", 80), P("c", 200)])).toEqual(M({ c: 120 }));
   });
   test("folded chips fill pots but the folder is not eligible", () => {
     expect(buildPots([P("a", 30), P("b", 80, "folded"), P("c", 100, "active"), P("d", 100, "active")])).toEqual([
@@ -41,6 +42,16 @@ describe("buildPots", () => {
   test("a folded contribution above every live level goes in the last pot", () => {
     const pots = buildPots([P("a", 20), P("b", 50, "folded")]);
     expect(pots).toEqual([{ amount: 70, eligible: ["a"] }]);
+    expect(uncalledChips([P("a", 20), P("b", 50, "folded")])).toEqual(M({}));
+  });
+  test("an uncalled raise is returned down to the next-highest contribution, folded players included", () => {
+    // a bets 50, b raises to 150, a folds: b gets 100 back and wins a 100 pot.
+    const players = [P("a", 50, "folded"), P("b", 150, "active")];
+    expect(uncalledChips(players)).toEqual(M({ b: 100 }));
+    expect(buildPots(players)).toEqual([{ amount: 100, eligible: ["b"] }]);
+  });
+  test("nothing is returned when the top contribution is matched", () => {
+    expect(uncalledChips([P("a", 50), P("b", 50), P("c", 20)])).toEqual(M({}));
   });
 });
 
@@ -61,7 +72,8 @@ describe("settleShowdown", () => {
     }, board);
     expect(h.stage).toBe("showdown");
     const r = settleShowdown(h);
-    expect(r.awards.map((a) => a.pot.amount)).toEqual([90, 100, 120]);
+    expect(r.awards.map((a) => a.pot.amount)).toEqual([90, 100]);
+    expect(r.returned).toEqual(M({ p2: 120 }));
     const stack = (id: string) => r.hand.players.find((p) => p.id === id)!.stack;
     expect(stack("p0")).toBe(90);
     expect(stack("p1")).toBe(100);
@@ -78,7 +90,9 @@ describe("settleShowdown", () => {
       p2: [c(13, "hearts"), c(3, "diamonds")],
     }, board);
     const r = settleShowdown(h);
-    expect(r.winnings).toEqual(M({ p0: 90, p2: 220 }));
+    expect(r.winnings).toEqual(M({ p0: 90, p2: 100 }));
+    expect(r.returned).toEqual(M({ p2: 120 }));
+    expect(r.hand.players.find((p) => p.id === "p2")!.stack).toBe(220);
   });
 
   test("tied side pot splits evenly and the odd chip goes left of the button", () => {
@@ -138,7 +152,9 @@ describe("settleShowdown", () => {
     expect(h.stage).toBe("fold");
     const r = settleShowdown(h);
     expect(r.revealed).toEqual([]);
-    expect(r.winnings).toEqual(M({ p0: 45 }));
+    // p0's 20 above the big blind was never called: it comes back, it is not won (CLB-30).
+    expect(r.winnings).toEqual(M({ p0: 25 }));
+    expect(r.returned).toEqual(M({ p0: 20 }));
     expect(r.hand.players.find((p) => p.id === "p0")!.stack).toBe(115);
     expect(r.hand.pot).toBe(0);
   });
@@ -226,5 +242,52 @@ describe("chip conservation", () => {
       expect(r.hand.pot).toBe(0);
       expect(r.hand.players.every((p) => Number.isInteger(p.stack) && p.stack >= 0 && p.bet === 0)).toBe(true);
     }
+  });
+});
+
+describe("uncalled bets are returned, not won (CLB-30)", () => {
+  const start = (stacks: Record<string, number>, small: number, big: number) =>
+    settleHand(startHand(createTable(Object.entries(stacks).map(([id, stack]) => ({ id, stack }))),
+      shuffle(createDeck(), seededRandomInt(5)), { small, big }));
+
+  test("a fold after an uncalled flop bet: b wins 4 and gets 50 returned", () => {
+    // Ticket repro: heads-up, 100 each, blinds 1/2. a calls, b checks; on the flop b bets 50, a folds.
+    let h = start({ a: 100, b: 100 }, 1, 2);
+    h = act(h, "a", { type: "call" });
+    h = act(h, "b", { type: "check" });
+    h = act(h, "b", { type: "bet", amount: 50 });
+    h = act(h, "a", { type: "fold" });
+    expect(h.stage).toBe("fold");
+    const r = settleShowdown(h);
+    expect(r.awards.map((a) => ({ pot: { amount: a.pot.amount, eligible: [...a.pot.eligible] }, payouts: a.payouts })))
+      .toEqual([{ pot: { amount: 4, eligible: ["b"] }, payouts: M({ b: 4 }) }]);
+    expect(r.winnings).toEqual(M({ b: 4 }));
+    expect(r.returned).toEqual(M({ b: 50 }));
+    // Stacks are what they always were: only the reporting changed.
+    expect(r.hand.players.map((p) => [p.id, p.stack])).toEqual([["a", 98], ["b", 102]]);
+    expect(chips(r.hand)).toBe(200);
+  });
+
+  test("the part of an all-in nobody could match is returned, not a side pot", () => {
+    // Ticket repro: a (1000) all-in, b (200) calls.
+    let h = start({ a: 1000, b: 200 }, 1, 2);
+    h = act(h, "a", { type: "allIn" });
+    h = act(h, "b", { type: "call" });
+    expect(h.stage).toBe("showdown");
+    const r = settleShowdown(h);
+    expect(r.awards).toHaveLength(1);
+    expect(r.awards[0]!.pot).toEqual({ amount: 400, eligible: ["a", "b"] });
+    expect(r.returned).toEqual(M({ a: 800 }));
+    expect([...r.winnings.values()].reduce((s, n) => s + n, 0)).toBe(400);
+    const stack = (id: string) => r.hand.players.find((p) => p.id === id)!.stack;
+    expect(stack("a") + stack("b")).toBe(1200);
+    expect(stack("a")).toBe(800 + (r.winnings.get("a") ?? 0));
+  });
+
+  test("nothing is returned when every bet was called", () => {
+    let h = start({ a: 100, b: 100 }, 1, 2);
+    h = act(h, "a", { type: "allIn" });
+    h = act(h, "b", { type: "call" });
+    expect(settleShowdown(h).returned).toEqual(M({}));
   });
 });

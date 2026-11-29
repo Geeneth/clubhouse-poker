@@ -61,7 +61,8 @@ describe("nextHand", () => {
     // b's pair beats a's high card for the 100 side pot, and b's uncalled 50 comes back.
     const h1 = play(t, 1, shove);
     expect([h1.start.button, h1.start.smallBlindSeat, h1.start.bigBlindSeat]).toEqual([0, 2, 3]);
-    expect(h1.result.winnings).toEqual(new Map([["c", 150], ["b", 150]]));
+    expect(h1.result.winnings).toEqual(new Map([["c", 150], ["b", 100]]));
+    expect(h1.result.returned).toEqual(new Map([["b", 50]]));
     const n1 = nextHand(t, h1.result.hand);
     t = n1.table;
     expect(stacks(t)).toEqual([0, null, 150, 150]);
