@@ -30,19 +30,46 @@ export interface HandResult {
    * (even "__proto__") is just a key and can never touch the engine's own objects.
    */
   readonly winnings: ReadonlyMap<string, number>;
+  /**
+   * Uncalled chips given back to the player who put them in (an uncalled bet, or the part of an
+   * all-in nobody could match), per player id. These are not a pot: they are in no award and not
+   * in `winnings`. Empty when every chip was called. A Map for the same reason as `winnings`.
+   */
+  readonly returned: ReadonlyMap<string, number>;
   /** Hands shown at showdown. Empty when everyone else folded (nothing is revealed). */
   readonly revealed: readonly ShowdownReveal[];
+}
+
+type PotPlayer = Pick<HandSeat, "id" | "contributed" | "status">;
+
+/**
+ * The uncalled chips of a hand, per player id: what the top contributor put in above the
+ * second-highest contribution of anyone (folded players included). At most one player has any.
+ * A folded player's chips are never returned (they cannot have an uncalled bet in a real hand).
+ * Player ids must be valid and unique (otherwise InvalidPlayerIdError / DuplicatePlayerIdError).
+ */
+export function uncalledChips(players: readonly PotPlayer[]): ReadonlyMap<string, number> {
+  assertValidPlayerIds(players.map((p) => p.id));
+  const returned = new Map<string, number>();
+  const sorted = [...players].sort((a, b) => b.contributed - a.contributed);
+  const top = sorted[0];
+  if (!top || top.status === "folded") return returned;
+  const excess = top.contributed - (sorted[1]?.contributed ?? 0);
+  if (excess > 0) returned.set(top.id, excess);
+  return returned;
 }
 
 /**
  * Build the main pot and side pots from each player's total contribution.
  * A pot is made for each distinct all-in/contribution level among players still in the hand;
  * folded players' chips go into the pots up to their contribution but they can win none.
- * Chips above the highest live level (an uncalled bet) are put in the last pot.
+ * Uncalled chips (see `uncalledChips`) are not in any pot: they go back to whoever bet them.
+ * A folded contribution above every live level is put in the last pot.
  * Player ids must be valid and unique (otherwise InvalidPlayerIdError / DuplicatePlayerIdError).
  */
-export function buildPots(players: readonly Pick<HandSeat, "id" | "contributed" | "status">[]): Pot[] {
-  assertValidPlayerIds(players.map((p) => p.id));
+export function buildPots(players: readonly PotPlayer[]): Pot[] {
+  const returned = uncalledChips(players);
+  players = players.map((p) => ({ ...p, contributed: p.contributed - (returned.get(p.id) ?? 0) }));
   const live = players.filter((p) => p.status !== "folded");
   const levels = [...new Set(live.map((p) => p.contributed))].filter((l) => l > 0).sort((a, b) => a - b);
   const pots: { amount: number; eligible: string[] }[] = [];
@@ -76,9 +103,13 @@ export function settleShowdown(hand: HandState): HandResult {
     throw new TableError(`Cannot pay out a hand in stage "${hand.stage}"`);
   }
   const pots = buildPots(hand.players);
+  const returned = uncalledChips(hand.players);
   const potTotal = pots.reduce((s, p) => s + p.amount, 0);
+  const returnedTotal = [...returned.values()].reduce((s, n) => s + n, 0);
   const inHand = hand.pot + hand.players.reduce((s, p) => s + p.bet, 0);
-  if (potTotal !== inHand) throw new TableError(`Pots (${potTotal}) do not match the chips in play (${inHand})`);
+  if (potTotal + returnedTotal !== inHand) {
+    throw new TableError(`Pots (${potTotal}) and returned chips (${returnedTotal}) do not match the chips in play (${inHand})`);
+  }
 
   const live = hand.players.filter((p) => p.status !== "folded");
   const showdown = hand.stage === "showdown" && live.length > 1;
@@ -118,9 +149,9 @@ export function settleShowdown(hand: HandState): HandResult {
     return { pot, payouts };
   });
 
-  const players = hand.players.map((p) => ({ ...p, stack: p.stack + (winnings.get(p.id) ?? 0), bet: 0 }));
+  const players = hand.players.map((p) => ({ ...p, stack: p.stack + (winnings.get(p.id) ?? 0) + (returned.get(p.id) ?? 0), bet: 0 }));
   const revealed: ShowdownReveal[] = showdown
     ? live.map((p) => ({ id: p.id, hole: p.hole, value: values.get(p.id)! }))
     : [];
-  return { hand: { ...hand, players, pot: 0, currentBet: 0, stage: "complete", toAct: null }, awards, winnings, revealed };
+  return { hand: { ...hand, players, pot: 0, currentBet: 0, stage: "complete", toAct: null }, awards, winnings, returned, revealed };
 }
