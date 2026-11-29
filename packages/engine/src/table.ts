@@ -155,6 +155,11 @@ export interface HandSeat {
   readonly id: string;
   /** Chips behind (not yet bet). */
   readonly stack: number;
+  /**
+   * The player's table stack when the hand started, before blinds. Never changes during the hand;
+   * nextHand uses it to check the hand was started from the table it is given (CLB-35).
+   */
+  readonly startingStack: number;
   /** Chips bet on the current street. */
   readonly bet: number;
   readonly status: "active" | "allIn" | "folded";
@@ -292,6 +297,7 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
       seat: s,
       id: p.id,
       stack,
+      startingStack: p.stack,
       bet,
       contributed: bet,
       raiseOpen: true,

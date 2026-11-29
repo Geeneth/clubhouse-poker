@@ -176,3 +176,94 @@ describe("nextHand", () => {
     expect(JSON.stringify([t, result.hand])).toBe(before);
   });
 });
+
+describe("nextHand only accepts a hand started from the table it is given (CLB-35)", () => {
+  const small = { small: 1, big: 2 };
+  /** Start a 1/2 hand on `t`, let whoever acts first fold, and pay it out. */
+  function foldFirst(t: Table, seed: number): HandState {
+    let h = settleHand(startHand(t, shuffle(createDeck(), seededRandomInt(seed)), small));
+    const p = h.players.find((x) => x.seat === h.toAct)!;
+    const r = applyAction(h, p.id, { type: "fold" });
+    if (!r.ok) throw new Error(r.reason);
+    h = r.hand;
+    return settleShowdown(h).hand;
+  }
+  const view = (t: Table) => ({ a: t.seats[0]!.stack, b: t.seats[1]!.stack, button: t.button });
+
+  function chain() {
+    const t1 = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }]);
+    const s1 = foldFirst(t1, 1);
+    const t2 = nextHand(t1, s1).table;
+    const s2 = foldFirst(t2, 2);
+    const t3 = nextHand(t2, s2).table;
+    return { t1, s1, t2, s2, t3 };
+  }
+
+  test("the normal chain t1 -> t2 -> t3 still works", () => {
+    const { t2, t3 } = chain();
+    expect(view(t2)).toEqual({ a: 99, b: 101, button: 0 });
+    expect(view(t3)).toEqual({ a: 100, b: 100, button: 1 });
+  });
+
+  test("the ticket's repro: a newer hand against an older table throws", () => {
+    const { t1, s2 } = chain();
+    // Before the fix this returned {a:100, b:100, button:1}.
+    expect(() => nextHand(t1, s2)).toThrow(TableError);
+  });
+
+  // KNOWN GAP (CLB-35, needs a decision): t3 is {a:100, b:100, button:1} and hand 1 was started from
+  // t1 {a:100, b:100, button:null}. Both give nextButton = 0 and the same stacks, so hand 1 looks
+  // exactly like a hand started from t3, and the starting-stack and button checks cannot tell them
+  // apart. Rejecting it needs a hand identity (e.g. a hand counter on Table and HandState).
+  // test.fails passes while nextHand still accepts it; once that is fixed, turn this into a normal test.
+  test.fails("the ticket's repro: an old hand against a newer table with the same stacks throws", () => {
+    const { s1, t3 } = chain();
+    expect(() => nextHand(t3, s1)).toThrow(TableError);
+  });
+
+  test("applying the same result twice is rejected", () => {
+    const { s2, t3 } = chain();
+    expect(() => nextHand(t3, s2)).toThrow(TableError);
+  });
+
+  test("startHand records each player's stack before blinds as startingStack", () => {
+    const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 70 }, { id: "c", stack: 1 }]);
+    const h = startHand(t, shuffle(createDeck(), seededRandomInt(3)), blinds);
+    expect(h.players.map((p) => [p.id, p.startingStack])).toEqual([["a", 100], ["b", 70], ["c", 1]]);
+    // It stays the same through the hand and the payout.
+    const done = play(t, 3, shove).result.hand;
+    expect(done.players.map((p) => p.startingStack)).toEqual([100, 70, 1]);
+  });
+
+  test("a hand whose button was changed is rejected", () => {
+    const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }, { id: "c", stack: 100 }]);
+    const done = play(t, 4, fold).result.hand;
+    expect(() => nextHand(t, { ...done, button: (done.button + 1) % 3 })).toThrow(TableError);
+    expect(nextHand(t, done).table.button).toBe(done.button);
+  });
+
+  test("a table whose button was moved is rejected", () => {
+    const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }, { id: "c", stack: 100 }]);
+    const done = play(t, 5, fold).result.hand;
+    expect(() => nextHand({ ...t, button: 0 }, done)).toThrow(TableError);
+  });
+
+  test("a hand with a changed starting stack is rejected, even with the same chip total", () => {
+    const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }]);
+    const done = play(t, 6, fold).result.hand;
+    const forged: HandState = {
+      ...done,
+      players: done.players.map((p, i) => ({ ...p, startingStack: p.startingStack + (i === 0 ? 1 : -1) })),
+    };
+    expect(() => nextHand(t, forged)).toThrow(TableError);
+  });
+
+  test("a hand missing a player who had chips at this table is rejected", () => {
+    const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }, { id: "c", stack: 100 }]);
+    const done = play(t, 7, fold).result.hand;
+    // Drop a player who neither posted a blind nor won anything, so the chip total still matches.
+    const idle = done.players.find((p) => p.stack === p.startingStack)!;
+    const forged: HandState = { ...done, players: done.players.filter((p) => p !== idle) };
+    expect(() => nextHand(t, forged)).toThrow(TableError);
+  });
+});
