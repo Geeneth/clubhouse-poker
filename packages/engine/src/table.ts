@@ -155,6 +155,11 @@ export interface HandSeat {
   readonly id: string;
   /** Chips behind (not yet bet). */
   readonly stack: number;
+  /**
+   * The player's table stack when the hand started, before blinds. Never changes during the hand;
+   * nextHand uses it to check the hand was started from the table it is given (CLB-35).
+   */
+  readonly startingStack: number;
   /** Chips bet on the current street. */
   readonly bet: number;
   readonly status: "active" | "allIn" | "folded";
@@ -168,6 +173,12 @@ export interface HandSeat {
 export interface HandState {
   readonly street: Street;
   readonly button: number;
+  /**
+   * The table's button when the hand started (null if it was the table's first hand). Never changes
+   * during the hand; with each player's startingStack, nextHand uses it to check the hand was started
+   * from the table it is given (CLB-35).
+   */
+  readonly startingButton: number | null;
   readonly smallBlindSeat: number;
   readonly bigBlindSeat: number;
   readonly blinds: Blinds;
@@ -296,6 +307,7 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
       seat: s,
       id: p.id,
       stack,
+      startingStack: p.stack,
       bet,
       contributed: bet,
       raiseOpen: true,
@@ -310,7 +322,7 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
 
   // The amount to call preflop is the full big blind, even if a blind was posted short because
   // that player was all-in (standard casino rule, CLB-31).
-  return { street: "preflop", button, smallBlindSeat, bigBlindSeat, blinds, players, board: [], pot: 0,
+  return { street: "preflop", button, startingButton: table.button, smallBlindSeat, bigBlindSeat, blinds, players, board: [], pot: 0,
     stage: "betting", currentBet: blinds.big, minRaise: blinds.big, toAct, deck: rest };
 }
 
