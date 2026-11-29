@@ -2,7 +2,8 @@ import { describe, expect, test } from "vitest";
 import {
   applyAction, assertValidTable, createDeck, legalActions, createTable, seededRandomInt, shuffle, DuplicatePlayerIdError, EmptyDeckError, InvalidPlayerIdError,
   InvalidStackError, MAX_PLAYERS, MAX_TABLE_CHIPS, nextHand, settleHand, settleShowdown, startHand, TableError,
-  type Blinds, type Deck, type HandState, type Seat, type Table,
+  cardId, dealNextStreet, isValidCard,
+  type Blinds, type Card, type Deck, type HandState, type Seat, type Table,
 } from "./index";
 
 const blinds = { small: 1, big: 2 };
@@ -338,5 +339,120 @@ describe("regression (CLB-40): startHand rejects a sparse deck with a missing ca
   test("a normal shuffled deck still starts a hand", () => {
     const h = startHand(t(), shuffle(createDeck(), seededRandomInt(3)), tableBlinds);
     expect(h.players).toHaveLength(2);
+  });
+});
+
+describe("regression (CLB-43): startHand deals only from its own copy of the deck", () => {
+  const t = () => createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }]);
+  const tableBlinds = { small: 5, big: 10 };
+  const ids = (cards: readonly Card[]) => cards.map(cardId);
+
+  /** Invariant 8 and validity: every hole card and board card is a real card and none repeats. */
+  function expectNoDuplicates(h: HandState): void {
+    const shown = [...h.players.flatMap((p) => p.hole), ...h.board];
+    for (const c of shown) expect(isValidCard(c)).toBe(true);
+    const all = ids([...shown, ...h.deck]);
+    expect(new Set(all).size).toBe(all.length);
+    expect(all).toHaveLength(52);
+  }
+
+  /** Deal flop, turn and river, checking invariant 8 after each street. */
+  function runToRiver(h: HandState): HandState {
+    expectNoDuplicates(h);
+    for (let i = 0; i < 3; i++) {
+      h = dealNextStreet(h);
+      expectNoDuplicates(h);
+    }
+    expect(h.board).toHaveLength(5);
+    return h;
+  }
+
+  test("an Array subclass whose slice returns fake cards cannot deal them", () => {
+    class Evil extends Array<Card> {
+      override slice(s?: number, e?: number): Card[] {
+        const r = Array.prototype.slice.call(this, s, e) as Card[];
+        return s === 0
+          ? r.map(() => ({ rank: 99, suit: "stars" }) as unknown as Card)
+          : (Evil.from(r) as unknown as Card[]);
+      }
+    }
+    const real = shuffle(createDeck(), seededRandomInt(3));
+    const evil = Evil.from(real) as unknown as Deck;
+    const h = startHand(t(), evil, tableBlinds);
+    for (const p of h.players) {
+      for (const c of p.hole) expect(c).not.toEqual({ rank: 99, suit: "stars" });
+    }
+    // The cards dealt are the real ones, in order, exactly as from a plain array.
+    const plain = startHand(t(), real, tableBlinds);
+    expect(h.players.map((p) => ids(p.hole))).toEqual(plain.players.map((p) => ids(p.hole)));
+    expect(Array.isArray(h.deck) && Object.getPrototypeOf(h.deck)).toBe(Array.prototype);
+    runToRiver(h);
+  });
+
+  test("an Array subclass whose slice returns the ace of spades cannot deal four aces of spades", () => {
+    class Aces extends Array<Card> {
+      override slice(s?: number, e?: number): Card[] {
+        const r = Array.prototype.slice.call(this, s, e) as Card[];
+        return s === 0 ? r.map((): Card => ({ rank: 14, suit: "spades" })) : (Aces.from(r) as unknown as Card[]);
+      }
+    }
+    const h = startHand(t(), Aces.from(shuffle(createDeck(), seededRandomInt(3))) as unknown as Deck, tableBlinds);
+    runToRiver(h);
+  });
+
+  test("the hand's cards are new objects: changing the input deck later cannot change the flop", () => {
+    const input = shuffle(createDeck(), seededRandomInt(8)) as Card[];
+    const h = startHand(t(), input, tableBlinds);
+    const inputSet = new Set<unknown>(input);
+    for (const c of [...h.deck, ...h.players.flatMap((p) => p.hole)]) expect(inputSet.has(c)).toBe(false);
+
+    const expectedFlop = ids(dealNextStreet(h).board);
+    const a = h.players.find((p) => p.id === "a")!;
+    const target = a.hole[0]!;
+    // Overwrite every input card that has not been dealt with a's first hole card, as code reusing the deck might.
+    for (const c of input) {
+      const m = c as { rank: number; suit: string };
+      if (!(m.rank === target.rank && m.suit === target.suit)) {
+        m.rank = target.rank;
+        m.suit = target.suit;
+      }
+    }
+    const flopped = dealNextStreet(h);
+    expect(ids(flopped.board)).toEqual(expectedFlop);
+    expect(ids(flopped.board)).not.toContain(cardId(target));
+    runToRiver(h);
+  });
+
+  test("the hand's own cards are frozen, so they cannot be changed into a duplicate either", () => {
+    const h = startHand(t(), shuffle(createDeck(), seededRandomInt(8)), tableBlinds);
+    expect(Object.isFrozen(h.deck[0])).toBe(true);
+    for (const p of h.players) for (const c of p.hole) expect(Object.isFrozen(c)).toBe(true);
+  });
+
+  test("a card whose rank/suit getters change after some reads cannot deal a duplicate", () => {
+    const real = shuffle(createDeck(), seededRandomInt(8)) as Card[];
+    // a's first hole card, taken from the same deck dealt normally.
+    const plain = startHand(t(), real, tableBlinds);
+    const target = plain.players.find((p) => p.id === "a")!.hole[0]!;
+    const original = real[4]!;
+    let reads = 0;
+    const flipping = {
+      get rank() { reads++; return reads <= 40 ? original.rank : target.rank; },
+      get suit() { reads++; return reads <= 40 ? original.suit : target.suit; },
+    } as unknown as Card;
+    const deck = [...real];
+    deck[4] = flipping;
+    const h = startHand(t(), deck, tableBlinds);
+    const end = runToRiver(h);
+    expect(ids(end.board)).toEqual(ids(runToRiver(plain).board));
+    // Read once each, then never again.
+    expect(reads).toBe(2);
+  });
+
+  test("a getter that is invalid on its first read is rejected", () => {
+    const deck = [...createDeck()];
+    let reads = 0;
+    deck[0] = { get rank() { reads++; return reads === 1 ? 99 : 2; }, suit: "clubs" } as unknown as Card;
+    expect(() => startHand(t(), deck, tableBlinds)).toThrow(TableError);
   });
 });
