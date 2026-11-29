@@ -9,7 +9,7 @@ Read `/context/vision.md` and `/context/spec.md` in full. They describe the game
 ## Rules every agent follows
 
 1. **Never edit `docs/invariants.md` or anything in `tests/locked/`.** If a change seems to conflict with an invariant or a locked test, your code is wrong. Stop and ask rather than editing them.
-2. **One ticket per branch,** named after the ticket, like `CLB-12-hand-evaluator`. Never work on `main`, and branch from an up-to-date `main`.
+2. **One ticket per branch,** named after the ticket, like `CLB-12-hand-evaluator`. Never work on `main` or `develop` directly; branch from an up-to-date `develop` (see Branch below).
 3. **Start every commit message with the ticket ID,** like `CLB-12: Add hand evaluator`.
 4. **Every change comes with tests.** Put them next to the code (`*.test.ts`). Do not put them in `tests/locked/`.
 5. **Game rules live in the engine package** (`packages/engine`). The server and web app never re-implement them.
