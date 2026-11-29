@@ -1,12 +1,12 @@
 import { describe, expect, test } from "vitest";
 import {
-  applyAction, createDeck, createTable, legalActions, settleHand, shuffle, startHand,
+  applyAction, createDeck, createTable, legalActions, settleHand, settleShowdown, shuffle, seededRandomInt, startHand,
   type Action, type HandState, type Seat,
 } from "./index";
 
 const blinds = { small: 5, big: 10 };
 const mk = (stacks: number[]): HandState =>
-  settleHand(startHand(createTable(stacks.map((stack, i): Seat => ({ id: `p${i}`, stack }))), shuffle(createDeck(), 7), blinds));
+  settleHand(startHand(createTable(stacks.map((stack, i): Seat => ({ id: `p${i}`, stack }))), shuffle(createDeck(), seededRandomInt(7)), blinds));
 const total = (h: HandState) => h.pot + h.players.reduce((s, p) => s + p.stack + p.bet, 0);
 const act = (h: HandState, id: string, a: Action): HandState => {
   const r = applyAction(h, id, a);
@@ -275,5 +275,109 @@ describe("end of round and hand", () => {
     h = act(h, "p0", { type: "call" });
     expect(total(h)).toBe(330);
     expect(h.players.map((p) => p.contributed)).toEqual([80, 80, 80]);
+  });
+});
+
+describe("short all-in big blind (CLB-31): everyone else still calls the full big blind", () => {
+  const start = (seats: Seat[], seed = 1) => settleHand(startHand(createTable(seats), shuffle(createDeck(), seededRandomInt(seed)), blinds));
+  const stack = (h: HandState, id: string) => h.players.find((p) => p.id === id)!.stack;
+  const chips = (seats: Seat[]) => seats.reduce((s, p) => s + p.stack, 0);
+  const shortBB: Seat[] = [{ id: "btn", stack: 100 }, { id: "sb", stack: 100 }, { id: "bb", stack: 3 }];
+
+  test("ticket repro: bb all-in for 3 of 10, the button must call 10 and can raise to at least 20", () => {
+    const h = start(shortBB);
+    expect(h.players.find((p) => p.id === "bb")).toMatchObject({ bet: 3, status: "allIn" });
+    expect(h.currentBet).toBe(10);
+    expect(h.minRaise).toBe(10);
+    expect(who(h)).toBe("btn");
+    expect(find(h, "call")).toEqual({ type: "call", amount: 10 });
+    expect(find(h, "raise")).toEqual({ type: "raise", min: 20, max: 100 });
+    expect(types(h)).not.toContain("check");
+    expect(applyAction(h, "btn", { type: "raise", amount: 19 }).ok).toBe(false);
+  });
+
+  test("the small blind completes to the full big blind and the street closes", () => {
+    let h = start(shortBB);
+    h = act(h, "btn", { type: "call" });
+    expect(who(h)).toBe("sb");
+    expect(find(h, "call")).toEqual({ type: "call", amount: 5 });
+    h = act(h, "sb", { type: "call" });
+    // bb is all-in, so nobody is left to act preflop: on to the flop with 10 + 10 + 3 in the pot.
+    expect(h.street).toBe("flop");
+    expect(h.pot).toBe(23);
+    expect(total(h)).toBe(chips(shortBB));
+  });
+
+  test("a full hand through settleShowdown conserves chips and never pays bb more than 3 from each player", () => {
+    let h = start(shortBB);
+    h = act(h, "btn", { type: "call" });
+    h = act(h, "sb", { type: "call" });
+    while (h.stage === "betting") h = act(h, who(h), { type: "check" });
+    const r = settleShowdown(h);
+    const after = r.hand.players.reduce((s, p) => s + p.stack, 0);
+    expect(after).toBe(chips(shortBB));
+    expect(stack(r.hand, "bb")).toBeLessThanOrEqual(9);
+    expect(r.hand.pot).toBe(0);
+  });
+
+  test("button folds: the small blind already covers bb's 3, so nobody is left to bet against and the board runs out", () => {
+    let h = start(shortBB);
+    h = act(h, "btn", { type: "fold" });
+    expect(h.stage).toBe("showdown");
+    const r = settleShowdown(h);
+    expect(r.hand.players.reduce((s, p) => s + p.stack, 0)).toBe(chips(shortBB));
+    expect(stack(r.hand, "btn")).toBe(100);
+    // bb can win at most 3 from sb; the rest of sb's blind comes back either way.
+    expect([97, 102]).toContain(stack(r.hand, "sb"));
+  });
+
+  test("everyone folds to a short big blind above the small blind: chips are conserved", () => {
+    const seats: Seat[] = [{ id: "btn", stack: 100 }, { id: "sb", stack: 100 }, { id: "bb", stack: 8 }];
+    let h = start(seats);
+    expect(find(h, "call")).toEqual({ type: "call", amount: 10 });
+    h = act(h, "btn", { type: "fold" });
+    expect(find(h, "call")).toEqual({ type: "call", amount: 5 });
+    h = act(h, "sb", { type: "fold" });
+    expect(h.stage).toBe("fold");
+    const r = settleShowdown(h);
+    expect(r.hand.players.reduce((s, p) => s + p.stack, 0)).toBe(chips(seats));
+    expect(stack(r.hand, "bb")).toBe(13);
+    expect(stack(r.hand, "sb")).toBe(95);
+    expect(stack(r.hand, "btn")).toBe(100);
+  });
+
+  test("a short call all-in below the big blind is allowed and does not raise the amount to call", () => {
+    const seats: Seat[] = [{ id: "btn", stack: 7 }, { id: "sb", stack: 100 }, { id: "bb", stack: 3 }];
+    let h = start(seats);
+    expect(find(h, "call")).toEqual({ type: "call", amount: 7 });
+    h = act(h, "btn", { type: "allIn" });
+    expect(h.currentBet).toBe(10);
+    expect(who(h)).toBe("sb");
+    expect(find(h, "call")).toEqual({ type: "call", amount: 5 });
+  });
+
+  test("heads-up: the dealer's small blind already covers a short big blind, so the board runs out", () => {
+    const seats: Seat[] = [{ id: "btn", stack: 100 }, { id: "bb", stack: 3 }];
+    const h = start(seats);
+    // Nobody is left to bet against: the dealer is not asked to call chips that would only come back.
+    expect(h.stage).toBe("showdown");
+    const r = settleShowdown(h);
+    expect(r.hand.players.reduce((s, p) => s + p.stack, 0)).toBe(103);
+    // bb can win at most 3 from the dealer; the rest of the dealer's small blind comes back.
+    expect([97, 100, 103]).toContain(stack(r.hand, "btn"));
+  });
+
+  test("heads-up: the dealer must still call the full big blind when the big blind is short but above the small blind", () => {
+    const seats: Seat[] = [{ id: "btn", stack: 100 }, { id: "bb", stack: 8 }];
+    const h = start(seats);
+    expect(h.currentBet).toBe(10);
+    expect(who(h)).toBe("btn");
+    expect(find(h, "call")).toEqual({ type: "call", amount: 5 });
+    expect(find(h, "raise")).toEqual({ type: "raise", min: 20, max: 100 });
+  });
+
+  test("a full big blind still works as before", () => {
+    const h = mk([100, 100, 100]);
+    expect(h.currentBet).toBe(10);
   });
 });

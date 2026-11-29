@@ -43,13 +43,13 @@
 import { describe, expect, test } from "vitest";
 import {
   applyAction, cardId, compareHands, createDeck, createTable, evaluateHoleAndBoard, isValidCard, legalActions,
-  nextHand, settleHand, settleShowdown, shuffle, startHand,
+  nextHand, settleHand, settleShowdown, shuffle, seededRandomInt, startHand,
   type Action, type Blinds, type Card, type Deck, type HandResult, type HandState, type HandValue, type LegalAction,
   type Seat, type Table,
 } from "./index";
 
 // ---------------------------------------------------------------------------------------------
-// Seeded randomness (the engine's own PRNG is private; this one only drives the test players).
+// Seeded randomness for the test players (the deck uses the engine's seededRandomInt).
 
 /** mulberry32. Seeds are 0..4294967295. */
 function rng(seed: number): () => number {
@@ -236,7 +236,9 @@ function checkHand(h: HandState, ctx: HandContext, before: HandState | null, act
   check(isChips(h.pot), 3, `pot ${h.pot}`);
   const inPlay = h.pot + h.players.reduce((s, p) => s + p.stack + p.bet, 0);
   check(inPlay === ctx.total, 1, `stacks + bets + pot = ${inPlay}, expected ${ctx.total}`);
-  check(h.currentBet === Math.max(0, ...h.players.map((p) => p.bet)), 12, `currentBet ${h.currentBet} is not the highest bet`);
+  // Preflop the amount to call is at least the full big blind, even when the big blind is all-in for less (CLB-31).
+  const floor = h.stage === "betting" && h.street === "preflop" ? h.blinds.big : 0;
+  check(h.currentBet === Math.max(floor, ...h.players.map((p) => p.bet)), 12, `currentBet ${h.currentBet} is not the highest bet`);
   check(h.minRaise >= h.blinds.big, 12, `minimum raise ${h.minRaise} is below the big blind ${h.blinds.big}`);
 
   check(h.board.length === BOARD_SIZE[h.street], 13, `${h.board.length} board cards on the ${h.street}`);
@@ -417,7 +419,7 @@ function simulateGame(
     let prevBlinds: Blinds | null = null;
     let winner: string | null = null;
     for (; handNo < config.maxHands; handNo++) {
-      const shuffled = freeze(shuffle(createDeck(), int(r, 0, 4294967295)));
+      const shuffled = freeze(shuffle(createDeck(), seededRandomInt(int(r, 0, 4294967295))));
       const blinds = blindsFor(config, handNo);
       const start = freeze(startHand(table, shuffled, blinds));
       const dealOrder: number[] = [];
@@ -585,7 +587,7 @@ describe("hand simulation", () => {
   test("a broken invariant is caught: tampering with chips fails the chip check", () => {
     // Sanity check of the checker itself: a state that creates a chip out of nothing must fail.
     const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }]);
-    const shuffled = shuffle(createDeck(), 7);
+    const shuffled = shuffle(createDeck(), seededRandomInt(7));
     const start = startHand(t, shuffled, { small: 1, big: 2 });
     const ctx: HandContext = {
       handNo: 0, table: t, shuffled, total: 200, dealOrder: [1, 0], prevButton: null, prevBlinds: null,

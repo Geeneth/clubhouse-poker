@@ -1,4 +1,4 @@
-import { dealNextStreet, type HandSeat, type HandState } from "./table";
+import { dealNextStreet, isValidPlayerId, MAX_PLAYER_ID_LENGTH, type HandSeat, type HandState } from "./table";
 
 /** A legal action. Bet/raise amounts are the player's total bet on this street ("raise to"). */
 export type LegalAction =
@@ -32,11 +32,20 @@ const nextIn = (hand: HandState, from: number, pred: (p: HandSeat) => boolean): 
 const needsToAct = (hand: HandState, p: HandSeat): boolean =>
   p.status === "active" && (p.raiseOpen || p.bet < hand.currentBet);
 
-/** The betting round is over: nobody left who must act. A lone active player with nobody to bet against is done too. */
+/**
+ * The betting round is over: nobody left who must act. A lone active player with nobody to bet against
+ * is done too, once they have matched every other player's bet. (Preflop, currentBet is the full big
+ * blind even when the big blind is all-in for less; a lone player who already covers that short blind,
+ * like a heads-up dealer, has nothing left to call.)
+ */
 function roundComplete(hand: HandState): boolean {
   const active = hand.players.filter((p) => p.status === "active");
   if (active.length === 0) return true;
-  if (active.length === 1 && active[0]!.bet >= hand.currentBet) return true;
+  if (active.length === 1) {
+    const me = active[0]!;
+    const topOther = Math.max(0, ...hand.players.filter((p) => p !== me).map((p) => p.bet));
+    if (me.bet >= hand.currentBet || me.bet >= topOther) return true;
+  }
   return !active.some((p) => needsToAct(hand, p));
 }
 
@@ -71,6 +80,7 @@ export function settleHand(hand: HandState): HandState {
 
 /** Why this player cannot act now, or null if it is their turn. */
 function whyNotTurn(hand: HandState, id: string): string | null {
+  if (!isValidPlayerId(id)) return `Invalid player id (must be a string of 1 to ${MAX_PLAYER_ID_LENGTH} characters)`;
   const p = hand.players.find((x) => x.id === id);
   if (!p) return `Unknown player ${id}`;
   if (hand.stage !== "betting") return "The betting is over for this hand";
@@ -100,6 +110,7 @@ export function legalActions(hand: HandState): LegalAction[] {
 
 /**
  * Apply an action by player `id`. Returns the new hand, or a rejection with a reason
+ * (an id that is not a valid player id is rejected too, never matched loosely)
  * (the input hand is never modified).
  */
 export function applyAction(hand: HandState, id: string, action: Action): ActionResult {

@@ -2,12 +2,12 @@ import { describe, expect, test } from "vitest";
 import * as engine from "./index";
 import {
   applyAction, cardId, createDeck, createTable, dealNextStreet, legalActions, nextButton, nextHand, settleHand,
-  settleShowdown, shuffle, startHand,
+  settleShowdown, shuffle, seededRandomInt, startHand,
   InvalidStackError, MAX_STACK, MAX_TABLE_CHIPS, TableError, type HandState, type Seat, type Table,
 } from "./index";
 
 const blinds = { small: 5, big: 10 };
-const deck = () => shuffle(createDeck(), 42);
+const deck = () => shuffle(createDeck(), seededRandomInt(42));
 const players = (n: number, stack = 100): Seat[] => Array.from({ length: n }, (_, i) => ({ id: `p${i}`, stack }));
 const table = (n: number, stack = 100) => createTable(players(n, stack));
 const total = (h: ReturnType<typeof startHand>) => h.players.reduce((s, p) => s + p.stack + p.bet, 0);
