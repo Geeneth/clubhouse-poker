@@ -262,9 +262,16 @@ export function nextButton(table: Table): number {
 
 function checkDeck(deck: Deck): void {
   // The deck may come from outside TypeScript (null, undefined, non-cards), so check its shape before reading it.
-  if (!Array.isArray(deck) || deck.length !== 52 || !deck.every(isValidCard) || new Set(deck.map(cardId)).size !== 52) {
-    throw new TableError("A hand needs a fresh, complete 52-card deck");
+  // A plain index loop, not every/map: those skip empty slots in a sparse array (CLB-40).
+  const message = "A hand needs a fresh, complete 52-card deck";
+  if (!Array.isArray(deck) || deck.length !== 52) throw new TableError(message);
+  const seen = new Set<string>();
+  for (let i = 0; i < 52; i++) {
+    const card: unknown = deck[i];
+    if (!isValidCard(card)) throw new TableError(message);
+    seen.add(cardId(card));
   }
+  if (seen.size !== 52) throw new TableError(message);
 }
 
 /**
