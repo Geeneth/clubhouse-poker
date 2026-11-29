@@ -20,6 +20,58 @@ export class TableError extends Error {
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 
+/** Longest player id the engine accepts. The server generates ids with crypto.randomUUID() (36 characters). */
+export const MAX_PLAYER_ID_LENGTH = 64;
+
+/** True if `id` is a player id the engine accepts: a string of 1 to MAX_PLAYER_ID_LENGTH characters. */
+export const isValidPlayerId = (id: unknown): id is string =>
+  typeof id === "string" && id.length >= 1 && id.length <= MAX_PLAYER_ID_LENGTH;
+
+const describeId = (id: unknown): string => {
+  if (typeof id === "string") return id.length > MAX_PLAYER_ID_LENGTH ? `a ${id.length}-character string` : JSON.stringify(id);
+  if (typeof id === "bigint") return `bigint ${String(id)}`;
+  if (id === null) return "null";
+  if (typeof id === "object") return Array.isArray(id) ? "an array" : "an object";
+  if (typeof id === "symbol" || typeof id === "function") return `a ${typeof id}`;
+  return `${typeof id} ${String(id)}`;
+};
+
+/** A player id given to the engine is not a string of 1 to MAX_PLAYER_ID_LENGTH characters. */
+export class InvalidPlayerIdError extends TableError {
+  readonly value: unknown;
+  constructor(id: unknown, message?: string) {
+    super(message ?? `Invalid player id: ${describeId(id)} (must be a string of 1 to ${MAX_PLAYER_ID_LENGTH} characters)`);
+    this.name = "InvalidPlayerIdError";
+    this.value = id;
+  }
+}
+
+/** The same player id appears more than once at one table. */
+export class DuplicatePlayerIdError extends InvalidPlayerIdError {
+  constructor(id: string) {
+    super(id, `Player ids must be unique at a table: ${JSON.stringify(id)} appears more than once`);
+    this.name = "DuplicatePlayerIdError";
+  }
+}
+
+/** Throw InvalidPlayerIdError unless `id` is a valid player id. */
+export function assertValidPlayerId(id: unknown): asserts id is string {
+  if (!isValidPlayerId(id)) throw new InvalidPlayerIdError(id);
+}
+
+/**
+ * Throw unless every id is valid (InvalidPlayerIdError) and no id appears twice (DuplicatePlayerIdError).
+ * Since ids must be strings, 1 and "1" can never both be seated.
+ */
+export function assertValidPlayerIds(ids: Iterable<unknown>): void {
+  const seen = new Set<string>();
+  for (const id of ids) {
+    assertValidPlayerId(id);
+    if (seen.has(id)) throw new DuplicatePlayerIdError(id);
+    seen.add(id);
+  }
+}
+
 /**
  * A stack given to the engine is invalid: at createTable it must be a whole number from 1 to MAX_STACK;
  * in a table passed to startHand it must be a whole number from 0 (busted) to MAX_TABLE_CHIPS.
@@ -123,7 +175,8 @@ export interface HandState {
 const isChips = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0;
 
 /**
- * Create a table. Needs 2 to 8 seated players with unique ids and stacks that are whole numbers
+ * Create a table. Needs 2 to 8 seated players with unique, valid ids (strings of 1 to
+ * MAX_PLAYER_ID_LENGTH characters, otherwise InvalidPlayerIdError / DuplicatePlayerIdError) and stacks that are whole numbers
  * from 1 to MAX_STACK (otherwise InvalidStackError). Stacks reach 0 only through play (busting).
  */
 export function createTable(seats: readonly (Seat | null)[]): Table {
@@ -132,7 +185,7 @@ export function createTable(seats: readonly (Seat | null)[]): Table {
   if (seated.length < MIN_PLAYERS || seated.length > MAX_PLAYERS) {
     throw new TableError(`A table needs ${MIN_PLAYERS} to ${MAX_PLAYERS} players, got ${seated.length}`);
   }
-  if (new Set(seated.map((s) => s.id)).size !== seated.length) throw new TableError("Player ids must be unique");
+  assertValidPlayerIds(seated.map((s) => s.id));
   for (const s of seated) {
     if (!isValidStack(s.stack)) throw new InvalidStackError(s.id, s.stack);
   }
@@ -182,7 +235,8 @@ function checkDeck(deck: Deck): void {
 /**
  * Start a hand: move the button, post blinds, deal two hole cards to each active player.
  * Every seated stack must be a whole number from 0 (busted) to MAX_TABLE_CHIPS, and the table
- * total at most MAX_TABLE_CHIPS (otherwise InvalidStackError).
+ * total at most MAX_TABLE_CHIPS (otherwise InvalidStackError). Seated ids must be valid and unique
+ * (otherwise InvalidPlayerIdError / DuplicatePlayerIdError).
  * The (already shuffled) deck is passed in, so this stays pure.
  * Heads-up, the dealer posts the small blind and acts first preflop.
  * No burn cards are used.
@@ -191,6 +245,8 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
   if (!isChips(blinds.small) || !isChips(blinds.big) || blinds.small < 1 || blinds.big < blinds.small) {
     throw new TableError("Blinds must be positive integers with big >= small");
   }
+  // Tables can be built outside createTable, so the seated ids are checked again here.
+  assertValidPlayerIds(table.seats.filter((x): x is Seat => x !== null).map((x) => x.id));
   checkTableStacks(table);
   checkDeck(deck);
   const button = nextButton(table);
