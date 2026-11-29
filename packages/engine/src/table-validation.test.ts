@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
 import {
-  applyAction, assertValidTable, createDeck, createTable, DuplicatePlayerIdError, EmptyDeckError, InvalidPlayerIdError,
+  applyAction, assertValidTable, createDeck, createTable, seededRandomInt, shuffle, DuplicatePlayerIdError, EmptyDeckError, InvalidPlayerIdError,
   InvalidStackError, MAX_PLAYERS, MAX_TABLE_CHIPS, nextHand, settleHand, settleShowdown, startHand, TableError,
-  type HandState, type Seat, type Table,
+  type Blinds, type Deck, type HandState, type Seat, type Table,
 } from "./index";
 
 const blinds = { small: 1, big: 2 };
@@ -129,5 +129,46 @@ describe("nextHand re-checks the table it is given", () => {
       literal([...t.seats, { id: "d", stack: -50 }], t.button),
     ];
     for (const b of bad) expect(() => nextHand(b, hand)).toThrow(TableError);
+  });
+});
+
+describe("regression (CLB-37): startHand rejects null/undefined/wrong-type inputs with TableError", () => {
+  const t = () => createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }]);
+  const deck = () => shuffle(createDeck(), seededRandomInt(1));
+  const cases = [null, undefined, 5, "big", true];
+
+  test("blinds that are not an object throw TableError, not TypeError", () => {
+    for (const b of cases) {
+      expect(() => startHand(t(), deck(), b as unknown as Blinds)).toThrow(TableError);
+    }
+  });
+
+  test("a deck that is not an array throws TableError, not TypeError", () => {
+    for (const d of [...cases, {}, { length: 52 }]) {
+      expect(() => startHand(t(), d as unknown as Deck, { small: 5, big: 10 })).toThrow(TableError);
+    }
+  });
+
+  test("a 52-element deck of non-cards throws TableError, not TypeError", () => {
+    for (const bad of [null, undefined, 7, {}, { rank: 1, suit: "hearts" }]) {
+      const d = [...createDeck().slice(0, 51), bad];
+      expect(() => startHand(t(), d as unknown as Deck, blinds)).toThrow(TableError);
+    }
+    expect(() => startHand(t(), Array(52).fill(null) as unknown as Deck, blinds)).toThrow(TableError);
+  });
+
+  test("a null or undefined table throws TableError, not TypeError", () => {
+    for (const tb of [null, undefined]) {
+      expect(() => startHand(tb as unknown as Table, deck(), blinds)).toThrow(TableError);
+    }
+  });
+
+  test("the inputs that already threw TableError still do: {} blinds and [] deck", () => {
+    expect(() => startHand(t(), deck(), {} as unknown as Blinds)).toThrow(TableError);
+    expect(() => startHand(t(), [] as unknown as Deck, blinds)).toThrow(TableError);
+  });
+
+  test("valid inputs still start a hand", () => {
+    expect(startHand(t(), deck(), { small: 5, big: 10 }).players).toHaveLength(2);
   });
 });

@@ -1,4 +1,4 @@
-import { cardId, type Card } from "./cards";
+import { cardId, isValidCard, type Card } from "./cards";
 import { deal, type Deck } from "./deck";
 
 export const MIN_PLAYERS = 2;
@@ -155,6 +155,11 @@ export interface HandSeat {
   readonly id: string;
   /** Chips behind (not yet bet). */
   readonly stack: number;
+  /**
+   * The player's table stack when the hand started, before blinds. Never changes during the hand;
+   * nextHand uses it to check the hand was started from the table it is given (CLB-35).
+   */
+  readonly startingStack: number;
   /** Chips bet on the current street. */
   readonly bet: number;
   readonly status: "active" | "allIn" | "folded";
@@ -168,6 +173,12 @@ export interface HandSeat {
 export interface HandState {
   readonly street: Street;
   readonly button: number;
+  /**
+   * The table's button when the hand started (null if it was the table's first hand). Never changes
+   * during the hand; with each player's startingStack, nextHand uses it to check the hand was started
+   * from the table it is given (CLB-35).
+   */
+  readonly startingButton: number | null;
   readonly smallBlindSeat: number;
   readonly bigBlindSeat: number;
   readonly blinds: Blinds;
@@ -238,7 +249,8 @@ export function nextButton(table: Table): number {
 }
 
 function checkDeck(deck: Deck): void {
-  if (deck.length !== 52 || new Set(deck.map(cardId)).size !== 52) {
+  // The deck may come from outside TypeScript (null, undefined, non-cards), so check its shape before reading it.
+  if (!Array.isArray(deck) || deck.length !== 52 || !deck.every(isValidCard) || new Set(deck.map(cardId)).size !== 52) {
     throw new TableError("A hand needs a fresh, complete 52-card deck");
   }
 }
@@ -252,6 +264,9 @@ function checkDeck(deck: Deck): void {
  * No burn cards are used.
  */
 export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
+  if (typeof blinds !== "object" || blinds === null) {
+    throw new TableError("Blinds must be an object with small and big amounts");
+  }
   if (!isChips(blinds.small) || !isChips(blinds.big) || blinds.small < 1 || blinds.big < blinds.small) {
     throw new TableError("Blinds must be positive integers with big >= small");
   }
@@ -292,6 +307,7 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
       seat: s,
       id: p.id,
       stack,
+      startingStack: p.stack,
       bet,
       contributed: bet,
       raiseOpen: true,
@@ -306,7 +322,7 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
 
   // The amount to call preflop is the full big blind, even if a blind was posted short because
   // that player was all-in (standard casino rule, CLB-31).
-  return { street: "preflop", button, smallBlindSeat, bigBlindSeat, blinds, players, board: [], pot: 0,
+  return { street: "preflop", button, startingButton: table.button, smallBlindSeat, bigBlindSeat, blinds, players, board: [], pot: 0,
     stage: "betting", currentBet: blinds.big, minRaise: blinds.big, toAct, deck: rest };
 }
 
