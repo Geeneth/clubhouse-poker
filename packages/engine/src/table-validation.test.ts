@@ -220,3 +220,35 @@ describe("regression (CLB-38): startHand keeps its own copy of the blinds", () =
     expect(h.players.map((p) => p.bet).sort((x, y) => x - y)).toEqual([5, 10]);
   });
 });
+
+describe("regression (CLB-41): blinds are capped at MAX_TABLE_CHIPS", () => {
+  const heads = () => createTable([{ id: "a", stack: 1000 }, { id: "b", stack: 1000 }]);
+  const fresh = () => shuffle(createDeck(), seededRandomInt(3));
+
+  test("playtest cases: blinds above exact integer range throw TableError", () => {
+    for (const b of [{ small: 2 ** 53 + 2, big: 2 ** 54 }, { small: 2 ** 60, big: 2 ** 60 }]) {
+      expect(() => startHand(heads(), fresh(), b)).toThrow(TableError);
+      expect(() => startHand(heads(), fresh(), b)).toThrow("16,000,000,000");
+    }
+  });
+
+  test("a big blind one chip over MAX_TABLE_CHIPS is rejected, with a small blind under it too", () => {
+    expect(() => startHand(heads(), fresh(), { small: 1, big: MAX_TABLE_CHIPS + 1 })).toThrow(TableError);
+    expect(() => startHand(heads(), fresh(), { small: MAX_TABLE_CHIPS + 1, big: MAX_TABLE_CHIPS + 1 })).toThrow(TableError);
+  });
+
+  test("a big blind of exactly MAX_TABLE_CHIPS is accepted: everyone is all-in from the blinds", () => {
+    const h = startHand(heads(), fresh(), { small: MAX_TABLE_CHIPS, big: MAX_TABLE_CHIPS });
+    expect(h.blinds).toEqual({ small: MAX_TABLE_CHIPS, big: MAX_TABLE_CHIPS });
+    expect(h.currentBet).toBe(MAX_TABLE_CHIPS);
+    expect(Number.isSafeInteger(h.currentBet + h.minRaise)).toBe(true);
+    expect(h.players.every((p) => p.stack === 0 && p.bet === 1000)).toBe(true);
+  });
+
+  test("ordinary blinds are unchanged", () => {
+    const h = startHand(heads(), fresh(), { small: 5, big: 10 });
+    expect(h.blinds).toEqual({ small: 5, big: 10 });
+    expect(h.currentBet).toBe(10);
+    expect(h.minRaise).toBe(10);
+  });
+});
