@@ -381,3 +381,81 @@ describe("short all-in big blind (CLB-31): everyone else still calls the full bi
     expect(h.currentBet).toBe(10);
   });
 });
+
+describe("a bet or raise must go past the current bet (CLB-36)", () => {
+  const expectUnchangedReject = (hand: HandState, id: string, a: Action) => {
+    const snapshot = JSON.stringify(hand);
+    const r = applyAction(hand, id, a);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toMatch(/not more than the current bet of 50; call or go all-in instead/);
+    expect(JSON.stringify(hand)).toBe(snapshot);
+  };
+  const ticketHand = (): HandState => {
+    const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 30 }, { id: "c", stack: 100 }]);
+    const h = settleHand(startHand(t, shuffle(createDeck(), seededRandomInt(7)), blinds));
+    return act(h, "a", { type: "raise", amount: 50 });
+  };
+
+  test("ticket repro: b (30 chips) cannot 'raise' to 30 facing 50; the hand is unchanged", () => {
+    const h = ticketHand();
+    expect(who(h)).toBe("b");
+    expect(legalActions(h)).toEqual([{ type: "fold" }, { type: "call", amount: 25 }, { type: "allIn", amount: 25 }]);
+    expectUnchangedReject(h, "b", { type: "raise", amount: 30 });
+  });
+  test("call and all-in still work for the short stack", () => {
+    for (const a of [{ type: "call" }, { type: "allIn" }] as Action[]) {
+      const after = act(ticketHand(), "b", a);
+      const b = after.players.find((p) => p.id === "b")!;
+      expect(b).toMatchObject({ stack: 0, bet: 30, status: "allIn" });
+      expect(after.currentBet).toBe(50);
+    }
+  });
+  test("a whole-stack raise exactly equal to the current bet is rejected too", () => {
+    const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 50 }, { id: "c", stack: 100 }]);
+    let h = settleHand(startHand(t, shuffle(createDeck(), seededRandomInt(7)), blinds));
+    h = act(h, "a", { type: "raise", amount: 50 });
+    expectUnchangedReject(h, "b", { type: "raise", amount: 50 });
+    expect(act(h, "b", { type: "call" }).players.find((p) => p.id === "b")).toMatchObject({ stack: 0, bet: 50 });
+  });
+  test("a short all-in raise above the current bet is still accepted when betting is open", () => {
+    const t = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 60 }, { id: "c", stack: 100 }]);
+    let h = settleHand(startHand(t, shuffle(createDeck(), seededRandomInt(7)), blinds));
+    h = act(h, "a", { type: "raise", amount: 50 }); // min re-raise is to 90; b has 60 in total
+    h = act(h, "b", { type: "raise", amount: 60 });
+    expect(h.currentBet).toBe(60);
+    expect(h.players.find((p) => p.id === "b")).toMatchObject({ stack: 0, bet: 60, status: "allIn" });
+  });
+
+  test("random play: a bet or raise is accepted exactly when legalActions offers that amount", () => {
+    const rnd = seededRandomInt(36);
+    let checked = 0;
+    for (let game = 0; game < 150; game++) {
+      const n = 2 + rnd(5);
+      const stacks = Array.from({ length: n }, () => 1 + rnd(150));
+      let h = mk(stacks);
+      for (let step = 0; step < 60 && h.stage === "betting" && h.toAct !== null; step++) {
+        const id = who(h);
+        const p = h.players.find((x) => x.id === id)!;
+        const legal = legalActions(h);
+        const range = legal.find((a) => a.type === "bet" || a.type === "raise") as { type: "bet" | "raise"; min: number; max: number } | undefined;
+        const allIn = legal.find((a) => a.type === "allIn") as { amount: number } | undefined;
+        const type = h.currentBet === 0 ? "bet" : "raise";
+        for (let amount = 0; amount <= p.bet + p.stack + 1; amount++) {
+          const offered =
+            (range !== undefined && range.type === type && amount >= range.min && amount <= range.max) ||
+            (allIn !== undefined && amount === p.bet + allIn.amount && amount > h.currentBet);
+          const r = applyAction(h, id, { type, amount });
+          expect({ stacks, amount, ok: r.ok }).toEqual({ stacks, amount, ok: offered });
+          if (r.ok) expect(r.hand.players.find((x) => x.id === id)!.contributed).toBe(p.contributed + amount - p.bet);
+          checked++;
+        }
+        const pick = legal[rnd(legal.length)]!;
+        const a: Action = pick.type === "bet" || pick.type === "raise" ? { type: pick.type, amount: pick.min + rnd(pick.max - pick.min + 1) } : { type: pick.type };
+        const before = total(h);
+        h = act(h, id, a);
+        expect(total(h)).toBe(before);
+      }
+    }
+    expect(checked).toBeGreaterThan(1000);
+  });
+});

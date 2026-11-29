@@ -152,6 +152,11 @@ export function applyAction(hand: HandState, id: string, action: Action): Action
       if (a < hand.currentBet + hand.minRaise && a < max) {
         return reject(`The minimum ${action.type} is to ${hand.currentBet + hand.minRaise}`);
       }
+      // A whole-stack amount passes the minimum check above, but if it does not go past the current bet
+      // it is a (short) call, not a raise. Only {type: "call"} or {type: "allIn"} can do that.
+      if (a <= hand.currentBet) {
+        return reject(`${action.type === "bet" ? "Betting" : "Raising"} to ${a} is not more than the current bet of ${hand.currentBet}; call or go all-in instead`);
+      }
       to = a;
       break;
     }
