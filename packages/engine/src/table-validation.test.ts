@@ -1,0 +1,133 @@
+import { describe, expect, test } from "vitest";
+import {
+  applyAction, assertValidTable, createDeck, createTable, DuplicatePlayerIdError, EmptyDeckError, InvalidPlayerIdError,
+  InvalidStackError, MAX_PLAYERS, MAX_TABLE_CHIPS, nextHand, settleHand, settleShowdown, startHand, TableError,
+  type HandState, type Seat, type Table,
+} from "./index";
+
+const blinds = { small: 1, big: 2 };
+/** A table literal that did not come from createTable, the way the server might build one. */
+const literal = (seats: unknown[], button: number | null = null): Table => ({ seats, button }) as unknown as Table;
+const players = (n: number, stack = 5): Seat[] => Array.from({ length: n }, (_, i) => ({ id: `p${i}`, stack }));
+const deal = (t: Table) => startHand(t, createDeck(), blinds);
+
+/** Fold every hand to the big blind and pay it out. */
+function foldOut(t: Table): HandState {
+  let h = settleHand(deal(t));
+  while (h.stage === "betting") {
+    const p = h.players.find((x) => x.seat === h.toAct)!;
+    const r = applyAction(h, p.id, { type: "fold" });
+    if (!r.ok) throw new Error(r.reason);
+    h = r.hand;
+  }
+  return settleShowdown(h).hand;
+}
+
+describe("regression (CLB-29): startHand re-checks a table built outside createTable", () => {
+  test("12 seats of 5 chips: TableError, no 12-player hand", () => {
+    expect(() => deal(literal(players(12)))).toThrow(TableError);
+    expect(() => deal(literal(players(12)))).toThrow(`at most ${MAX_PLAYERS} seats`);
+  });
+
+  test("9 seats: TableError", () => {
+    expect(() => deal(literal(players(9)))).toThrow(TableError);
+  });
+
+  test("30 seats: TableError before dealing, not EmptyDeckError", () => {
+    let err: unknown;
+    try {
+      deal(literal(players(30)));
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(TableError);
+    expect(err).not.toBeInstanceOf(EmptyDeckError);
+  });
+
+  test("duplicate ids ['a', 'a']: DuplicatePlayerIdError", () => {
+    const t = literal([{ id: "a", stack: 5 }, { id: "a", stack: 5 }]);
+    expect(() => deal(t)).toThrow(DuplicatePlayerIdError);
+  });
+
+  test("fractional stack 2.5: InvalidStackError, no 1.5 stack after the small blind", () => {
+    const t = literal([{ id: "a", stack: 2.5 }, { id: "b", stack: 5 }]);
+    expect(() => deal(t)).toThrow(InvalidStackError);
+  });
+
+  test("negative stack -50: InvalidStackError, not silently busted", () => {
+    const t = literal([{ id: "a", stack: -50 }, { id: "b", stack: 5 }, { id: "c", stack: 5 }]);
+    expect(() => deal(t)).toThrow(InvalidStackError);
+  });
+});
+
+describe("assertValidTable", () => {
+  test("accepts 2 to 8 seated players with empty seats, and busted (0) stacks", () => {
+    for (let n = 2; n <= MAX_PLAYERS; n++) expect(() => assertValidTable(literal(players(n)))).not.toThrow();
+    expect(() => assertValidTable(literal([null, { id: "a", stack: 5 }, null, { id: "b", stack: 0 }, { id: "c", stack: 5 }])))
+      .not.toThrow();
+    const h = deal(literal([{ id: "a", stack: 5 }, { id: "b", stack: 0 }, { id: "c", stack: 5 }]));
+    expect(h.players.map((p) => p.id)).toEqual(["a", "c"]);
+  });
+
+  test("an 8-player hand still deals", () => {
+    expect(deal(createTable(players(8))).players).toHaveLength(8);
+  });
+
+  test("rejects fewer than 2 seated players", () => {
+    for (const seats of [[], [null, null], [{ id: "a", stack: 5 }], [{ id: "a", stack: 5 }, null]]) {
+      expect(() => assertValidTable(literal(seats))).toThrow(TableError);
+    }
+  });
+
+  test("rejects more than 8 seats even if fewer are taken", () => {
+    expect(() => assertValidTable(literal([...players(2), ...Array(7).fill(null)]))).toThrow(TableError);
+  });
+
+  test("rejects a missing seats array and seats that are not a player or null", () => {
+    for (const t of [null, undefined, {}, { seats: "ab" }, { seats: { length: 2 } }]) {
+      expect(() => assertValidTable(t as unknown as Table)).toThrow(TableError);
+    }
+    expect(() => assertValidTable(literal([{ id: "a", stack: 5 }, undefined]))).toThrow(TableError);
+    expect(() => assertValidTable(literal([{ id: "a", stack: 5 }, 7]))).toThrow(TableError);
+  });
+
+  test("rejects invalid ids with InvalidPlayerIdError", () => {
+    for (const id of [1, "", undefined, "x".repeat(65)]) {
+      expect(() => assertValidTable(literal([{ id, stack: 5 }, { id: "b", stack: 5 }]))).toThrow(InvalidPlayerIdError);
+    }
+    expect(() => assertValidTable(literal([{ id: 1, stack: 5 }, { id: "1", stack: 5 }]))).toThrow(InvalidPlayerIdError);
+  });
+
+  test("rejects stacks that are not whole numbers from 0 to MAX_TABLE_CHIPS", () => {
+    for (const stack of [2.5, -50, -1, NaN, Infinity, "5", null, undefined, MAX_TABLE_CHIPS + 1]) {
+      expect(() => assertValidTable(literal([{ id: "a", stack }, { id: "b", stack: 5 }]))).toThrow(InvalidStackError);
+    }
+    expect(() => assertValidTable(literal([{ id: "a", stack: MAX_TABLE_CHIPS }, { id: "b", stack: 1 }])))
+      .toThrow(InvalidStackError);
+  });
+});
+
+describe("nextHand re-checks the table it is given", () => {
+  const good = () => createTable([{ id: "a", stack: 50 }, { id: "b", stack: 50 }, { id: "c", stack: 50 }]);
+
+  test("a legal table still goes through and conserves chips", () => {
+    const t = good();
+    const next = nextHand(t, foldOut(t)).table;
+    expect(next.seats.reduce((s, p) => s + (p ? p.stack : 0), 0)).toBe(150);
+  });
+
+  test("a malformed table is rejected even if the hand matches it", () => {
+    const t = good();
+    const hand = foldOut(t);
+    const bad: Table[] = [
+      // Too many seats: extra players after the ones in the hand.
+      literal([...t.seats, ...players(9).map((p) => ({ ...p, id: `x${p.id}` }))], t.button),
+      // A duplicate id in a seat that was not in the hand.
+      literal([...t.seats, { id: "a", stack: 0 }], t.button),
+      // A fractional or negative stack in a seat that was not in the hand.
+      literal([...t.seats, { id: "d", stack: 2.5 }], t.button),
+      literal([...t.seats, { id: "d", stack: -50 }], t.button),
+    ];
+    for (const b of bad) expect(() => nextHand(b, hand)).toThrow(TableError);
+  });
+});

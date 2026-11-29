@@ -1,6 +1,6 @@
 import type { Card } from "./cards";
 import { compareHands, evaluateHoleAndBoard, type HandValue } from "./evaluator";
-import { TableError, type HandSeat, type HandState } from "./table";
+import { assertValidPlayerIds, TableError, type HandSeat, type HandState } from "./table";
 
 /** A pot and the players (ids) who may win it. */
 export interface Pot {
@@ -39,8 +39,10 @@ export interface HandResult {
  * A pot is made for each distinct all-in/contribution level among players still in the hand;
  * folded players' chips go into the pots up to their contribution but they can win none.
  * Chips above the highest live level (an uncalled bet) are put in the last pot.
+ * Player ids must be valid and unique (otherwise InvalidPlayerIdError / DuplicatePlayerIdError).
  */
 export function buildPots(players: readonly Pick<HandSeat, "id" | "contributed" | "status">[]): Pot[] {
+  assertValidPlayerIds(players.map((p) => p.id));
   const live = players.filter((p) => p.status !== "folded");
   const levels = [...new Set(live.map((p) => p.contributed))].filter((l) => l > 0).sort((a, b) => a - b);
   const pots: { amount: number; eligible: string[] }[] = [];
@@ -65,8 +67,11 @@ export function buildPots(players: readonly Pick<HandSeat, "id" | "contributed" 
  * Pay out every pot of a finished hand (stage "showdown" or "fold"). Pure: returns a new hand.
  * Each pot goes to the best hand among its eligible players; ties split evenly and odd chips go
  * one at a time to tied winners starting left of the button.
+ * Hands can come from outside the engine, so player ids are checked before anything is paid
+ * (InvalidPlayerIdError / DuplicatePlayerIdError).
  */
 export function settleShowdown(hand: HandState): HandResult {
+  assertValidPlayerIds(hand.players.map((p) => p.id));
   if (hand.stage !== "showdown" && hand.stage !== "fold") {
     throw new TableError(`Cannot pay out a hand in stage "${hand.stage}"`);
   }
