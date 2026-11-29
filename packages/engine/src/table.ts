@@ -99,7 +99,9 @@ const isInPlayStack = (n: unknown): n is number =>
  * at most MAX_PLAYERS seats and 2 to 8 seated players (TableError), valid and unique ids
  * (InvalidPlayerIdError / DuplicatePlayerIdError), and stacks that are whole numbers from 0 (busted)
  * to MAX_TABLE_CHIPS with a table total of at most MAX_TABLE_CHIPS (InvalidStackError), so chip
- * arithmetic stays exact. Unlike createTable, a stack of 0 (busted) is allowed.
+ * arithmetic stays exact. Unlike createTable, a stack of 0 (busted) is allowed. The button must be
+ * null or a whole number from 0 to seats.length - 1 (TableError, CLB-39); it may sit on an empty or
+ * busted seat (a player can leave between hands), and nextButton moves it on from there.
  */
 export function assertValidTable(table: Table): void {
   if (typeof table !== "object" || table === null || !Array.isArray(table.seats)) {
@@ -125,6 +127,13 @@ export function assertValidTable(table: Table): void {
   }
   if (total > MAX_TABLE_CHIPS) {
     throw new InvalidStackError("the table", total, `a total of at most ${fmt(MAX_TABLE_CHIPS)} chips`);
+  }
+  const b: unknown = table.button;
+  if (b !== null && !(typeof b === "number" && Number.isInteger(b) && b >= 0 && b < table.seats.length)) {
+    const shown = typeof b === "string" ? JSON.stringify(b) : String(b);
+    throw new TableError(
+      `Invalid button: ${shown} (must be null or a whole number from 0 to ${table.seats.length - 1}, the last seat index)`,
+    );
   }
 }
 
