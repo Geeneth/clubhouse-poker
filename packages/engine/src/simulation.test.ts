@@ -236,7 +236,9 @@ function checkHand(h: HandState, ctx: HandContext, before: HandState | null, act
   check(isChips(h.pot), 3, `pot ${h.pot}`);
   const inPlay = h.pot + h.players.reduce((s, p) => s + p.stack + p.bet, 0);
   check(inPlay === ctx.total, 1, `stacks + bets + pot = ${inPlay}, expected ${ctx.total}`);
-  check(h.currentBet === Math.max(0, ...h.players.map((p) => p.bet)), 12, `currentBet ${h.currentBet} is not the highest bet`);
+  // Preflop the amount to call is at least the full big blind, even when the big blind is all-in for less (CLB-31).
+  const floor = h.stage === "betting" && h.street === "preflop" ? h.blinds.big : 0;
+  check(h.currentBet === Math.max(floor, ...h.players.map((p) => p.bet)), 12, `currentBet ${h.currentBet} is not the highest bet`);
   check(h.minRaise >= h.blinds.big, 12, `minimum raise ${h.minRaise} is below the big blind ${h.blinds.big}`);
 
   check(h.board.length === BOARD_SIZE[h.street], 13, `${h.board.length} board cards on the ${h.street}`);

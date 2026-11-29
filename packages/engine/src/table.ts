@@ -309,8 +309,10 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
   const canAct = players.filter((p) => p.status === "active").map((p) => p.seat);
   const toAct = canAct.length === 0 ? null : nextIn(canAct, bigBlindSeat, seatCount);
 
+  // The amount to call preflop is the full big blind, even if a blind was posted short because
+  // that player was all-in (standard casino rule, CLB-31).
   return { street: "preflop", button, smallBlindSeat, bigBlindSeat, blinds, players, board: [], pot: 0,
-    stage: "betting", currentBet: Math.max(...players.map((p) => p.bet)), minRaise: blinds.big, toAct, deck: rest };
+    stage: "betting", currentBet: blinds.big, minRaise: blinds.big, toAct, deck: rest };
 }
 
 const NEXT_STREET: Record<Street, { next: Street; count: number } | null> = {

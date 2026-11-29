@@ -32,11 +32,20 @@ const nextIn = (hand: HandState, from: number, pred: (p: HandSeat) => boolean): 
 const needsToAct = (hand: HandState, p: HandSeat): boolean =>
   p.status === "active" && (p.raiseOpen || p.bet < hand.currentBet);
 
-/** The betting round is over: nobody left who must act. A lone active player with nobody to bet against is done too. */
+/**
+ * The betting round is over: nobody left who must act. A lone active player with nobody to bet against
+ * is done too, once they have matched every other player's bet. (Preflop, currentBet is the full big
+ * blind even when the big blind is all-in for less; a lone player who already covers that short blind,
+ * like a heads-up dealer, has nothing left to call.)
+ */
 function roundComplete(hand: HandState): boolean {
   const active = hand.players.filter((p) => p.status === "active");
   if (active.length === 0) return true;
-  if (active.length === 1 && active[0]!.bet >= hand.currentBet) return true;
+  if (active.length === 1) {
+    const me = active[0]!;
+    const topOther = Math.max(0, ...hand.players.filter((p) => p !== me).map((p) => p.bet));
+    if (me.bet >= hand.currentBet || me.bet >= topOther) return true;
+  }
   return !active.some((p) => needsToAct(hand, p));
 }
 
