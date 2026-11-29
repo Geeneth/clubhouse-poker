@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   applyAction, assertValidPlayerId, assertValidPlayerIds, createDeck, createTable, DuplicatePlayerIdError,
   InvalidPlayerIdError, isValidPlayerId, legalActions, MAX_PLAYER_ID_LENGTH, nextHand, settleHand,
-  buildPots, settleShowdown, shuffle, startHand, TableError, type HandState, type Seat, type Table,
+  buildPots, seededRandomInt, settleShowdown, shuffle, startHand, TableError, type HandState, type Seat, type Table,
 } from "./index";
 
 const blinds = { small: 1, big: 2 };
@@ -12,7 +12,7 @@ const total = (t: Table) => t.seats.reduce((s, p) => s + (p ? p.stack : 0), 0);
 
 /** Everyone shoves or calls until the hand reaches showdown, then it is paid out. */
 function shoveDown(t: Table, seed: number) {
-  let h: HandState = settleHand(startHand(t, shuffle(createDeck(), seed), blinds));
+  let h: HandState = settleHand(startHand(t, shuffle(createDeck(), seededRandomInt(seed)), blinds));
   while (h.stage === "betting") {
     const p = h.players.find((x) => x.seat === h.toAct)!;
     const types = legalActions(h).map((a) => a.type);
@@ -98,7 +98,7 @@ describe("createTable validates player ids", () => {
 
 describe("other entry points reject bad ids", () => {
   const t = createTable(raw("a", "b", "c"));
-  const h = settleHand(startHand(t, shuffle(createDeck(), 1), blinds));
+  const h = settleHand(startHand(t, shuffle(createDeck(), seededRandomInt(1)), blinds));
 
   test("applyAction rejects a non-string id (no loose match) and leaves the hand unchanged", () => {
     const mover = h.players.find((p) => p.seat === h.toAct)!;
@@ -118,7 +118,7 @@ describe("other entry points reject bad ids", () => {
 });
 
 describe("startHand and settleShowdown re-check ids of tables and hands built outside the engine", () => {
-  const deck = () => shuffle(createDeck(), 1);
+  const deck = () => shuffle(createDeck(), seededRandomInt(1));
   const handBuilt = (...ids: unknown[]): Table => ({ seats: ids.map((id) => ({ id, stack: 2 }) as unknown as Seat), button: null });
 
   test("regression: startHand rejects a hand-built table with two players called 'a' (it used to pay both)", () => {
