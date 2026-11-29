@@ -267,9 +267,14 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
   if (typeof blinds !== "object" || blinds === null) {
     throw new TableError("Blinds must be an object with small and big amounts");
   }
-  if (!isChips(blinds.small) || !isChips(blinds.big) || blinds.small < 1 || blinds.big < blinds.small) {
+  // Read each amount exactly once (a getter could return something else later) and keep our own copy,
+  // so changing the caller's object mid-hand cannot change this hand's blinds (CLB-38, invariant 29).
+  const small: unknown = blinds.small;
+  const big: unknown = blinds.big;
+  if (!isChips(small) || !isChips(big) || small < 1 || big < small) {
     throw new TableError("Blinds must be positive integers with big >= small");
   }
+  const handBlinds: Blinds = { small, big };
   // Tables can be built outside createTable, so the whole table is checked again, before dealing.
   assertValidTable(table);
   checkDeck(deck);
@@ -300,7 +305,7 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
 
   const players: HandSeat[] = active.map((s) => {
     const p = table.seats[s]!;
-    const owed = s === smallBlindSeat ? blinds.small : s === bigBlindSeat ? blinds.big : 0;
+    const owed = s === smallBlindSeat ? small : s === bigBlindSeat ? big : 0;
     const bet = Math.min(owed, p.stack);
     const stack = p.stack - bet;
     return {
@@ -322,8 +327,8 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
 
   // The amount to call preflop is the full big blind, even if a blind was posted short because
   // that player was all-in (standard casino rule, CLB-31).
-  return { street: "preflop", button, startingButton: table.button, smallBlindSeat, bigBlindSeat, blinds, players, board: [], pot: 0,
-    stage: "betting", currentBet: blinds.big, minRaise: blinds.big, toAct, deck: rest };
+  return { street: "preflop", button, startingButton: table.button, smallBlindSeat, bigBlindSeat, blinds: handBlinds, players, board: [], pot: 0,
+    stage: "betting", currentBet: big, minRaise: big, toAct, deck: rest };
 }
 
 const NEXT_STREET: Record<Street, { next: Street; count: number } | null> = {

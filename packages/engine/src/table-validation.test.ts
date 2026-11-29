@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  applyAction, assertValidTable, createDeck, createTable, seededRandomInt, shuffle, DuplicatePlayerIdError, EmptyDeckError, InvalidPlayerIdError,
+  applyAction, assertValidTable, createDeck, legalActions, createTable, seededRandomInt, shuffle, DuplicatePlayerIdError, EmptyDeckError, InvalidPlayerIdError,
   InvalidStackError, MAX_PLAYERS, MAX_TABLE_CHIPS, nextHand, settleHand, settleShowdown, startHand, TableError,
   type Blinds, type Deck, type HandState, type Seat, type Table,
 } from "./index";
@@ -170,5 +170,53 @@ describe("regression (CLB-37): startHand rejects null/undefined/wrong-type input
 
   test("valid inputs still start a hand", () => {
     expect(startHand(t(), deck(), { small: 5, big: 10 }).players).toHaveLength(2);
+  });
+});
+
+describe("regression (CLB-38): startHand keeps its own copy of the blinds", () => {
+  const heads = () => createTable([{ id: "a", stack: 1000 }, { id: "b", stack: 1000 }]);
+  const fresh = () => shuffle(createDeck(), seededRandomInt(2));
+  const act = (h: HandState, action: Parameters<typeof applyAction>[2]): HandState => {
+    const p = h.players.find((x) => x.seat === h.toAct)!;
+    const r = applyAction(h, p.id, action);
+    if (!r.ok) throw new Error(r.reason);
+    return settleHand(r.hand);
+  };
+
+  test("raising the caller's blinds mid-hand does not change the flop minimum bet", () => {
+    const b = { small: 5, big: 10 };
+    let h = settleHand(startHand(heads(), fresh(), b));
+    b.small = 50;
+    b.big = 100;
+    h = act(h, { type: "call" });
+    h = act(h, { type: "check" });
+    expect(h.street).toBe("flop");
+    expect(h.minRaise).toBe(10);
+    expect(legalActions(h)).toContainEqual(expect.objectContaining({ type: "bet", min: 10 }));
+    const p = h.players.find((x) => x.seat === h.toAct)!;
+    const r = applyAction(h, p.id, { type: "bet", amount: 10 });
+    expect(r.ok).toBe(true);
+  });
+
+  test("hand.blinds is a separate object that does not follow the caller's", () => {
+    const b = { small: 5, big: 10 };
+    const h = startHand(heads(), fresh(), b);
+    expect(h.blinds).not.toBe(b);
+    b.big = 1000;
+    expect(h.blinds).toEqual({ small: 5, big: 10 });
+  });
+
+  test("a getter is read once: later values have no effect", () => {
+    let reads = 0;
+    const tricky = {
+      small: 5,
+      get big() { reads++; return reads === 1 ? 10 : 1e9; },
+    } as Blinds;
+    const h = startHand(heads(), fresh(), tricky);
+    expect(reads).toBe(1);
+    expect(h.blinds).toEqual({ small: 5, big: 10 });
+    expect(h.currentBet).toBe(10);
+    expect(h.minRaise).toBe(10);
+    expect(h.players.map((p) => p.bet).sort((x, y) => x - y)).toEqual([5, 10]);
   });
 });
