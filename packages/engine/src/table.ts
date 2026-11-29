@@ -237,11 +237,6 @@ export function nextButton(table: Table): number {
   return nextIn(active, table.button, table.seats.length);
 }
 
-/** The table for the hand after this one: same seats, button moved onto the hand's button. */
-export function tableAfterHand(table: Table, hand: HandState): Table {
-  return { seats: table.seats, button: hand.button };
-}
-
 function checkDeck(deck: Deck): void {
   if (deck.length !== 52 || new Set(deck.map(cardId)).size !== 52) {
     throw new TableError("A hand needs a fresh, complete 52-card deck");
