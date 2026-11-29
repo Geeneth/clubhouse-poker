@@ -456,3 +456,141 @@ describe("regression (CLB-43): startHand deals only from its own copy of the dec
     expect(() => startHand(t(), deck, tableBlinds)).toThrow(TableError);
   });
 });
+
+describe("regression (CLB-44): startHand reads each seat once and uses only what it checked", () => {
+  const tableBlinds = { small: 5, big: 10 };
+  const seeded = () => shuffle(createDeck(), seededRandomInt(1));
+
+  /** A seat whose id reads "a" for the first `k` reads and "b" after (the ticket's id case). */
+  function flippingId(k: number) {
+    let reads = 0;
+    const seat = { get id() { return reads++ < k ? "a" : "b"; }, stack: 100 };
+    return { seat, reads: () => reads };
+  }
+
+  /** A seat whose stack reads 100 for the first `k` reads and `later` after (the ticket's stack case). */
+  function jumpingStack(k: number, later = 1e17 + 1) {
+    let reads = 0;
+    const seat = { id: "a", get stack() { return reads++ < k ? 100 : later; } };
+    return { seat, reads: () => reads };
+  }
+
+  /** Fold the hand out and pay it, checking chips are conserved. */
+  function settle(h: HandState): HandState {
+    const before = h.players.reduce((s, p) => s + p.stack + p.bet, h.pot);
+    let x = settleHand(h);
+    while (x.stage === "betting") {
+      const p = x.players.find((q) => q.seat === x.toAct)!;
+      const r = applyAction(x, p.id, { type: "fold" });
+      if (!r.ok) throw new Error(r.reason);
+      x = r.hand;
+    }
+    const done = settleShowdown(x).hand;
+    expect(done.stage).toBe("complete");
+    expect(done.players.reduce((s, p) => s + p.stack, 0)).toBe(before);
+    return done;
+  }
+
+  test("the ticket's case: an id getter that flips to 'b' after 1 read gives players a and b, and the hand settles", () => {
+    const { seat, reads } = flippingId(1);
+    const h = startHand(literal([seat, { id: "b", stack: 100 }]), seeded(), tableBlinds);
+    expect(reads()).toBe(1);
+    expect(h.players.map((p) => [p.seat, p.id])).toEqual([[0, "a"], [1, "b"]]);
+    settle(h);
+  });
+
+  test.each([1, 2, 3, 4, 5])("an id getter that flips after %i reads never gives duplicate ids", (k) => {
+    const { seat, reads } = flippingId(k);
+    const h = startHand(literal([seat, { id: "b", stack: 100 }]), seeded(), tableBlinds);
+    expect(reads()).toBe(1);
+    expect(new Set(h.players.map((p) => p.id)).size).toBe(2);
+    settle(h);
+  });
+
+  test("an id that reads 'b' the first time is rejected as a duplicate", () => {
+    const { seat } = flippingId(0);
+    expect(() => startHand(literal([seat, { id: "b", stack: 100 }]), seeded(), tableBlinds)).toThrow(DuplicatePlayerIdError);
+  });
+
+  test("the ticket's case: a stack getter that jumps to 1e17+1 after 2 reads gives a stack of 100", () => {
+    const { seat, reads } = jumpingStack(2);
+    const h = startHand(literal([seat, { id: "b", stack: 100 }]), seeded(), tableBlinds);
+    expect(reads()).toBe(1);
+    const a = h.players.find((p) => p.id === "a")!;
+    expect(a.startingStack).toBe(100);
+    expect(a.stack + a.bet).toBe(100);
+    settle(h);
+  });
+
+  test.each([1, 2, 3, 4, 5])("a stack getter that jumps after %i reads never puts a stack above MAX_TABLE_CHIPS", (k) => {
+    const { seat, reads } = jumpingStack(k);
+    const h = startHand(literal([seat, { id: "b", stack: 100 }]), seeded(), tableBlinds);
+    expect(reads()).toBe(1);
+    for (const p of h.players) {
+      expect(p.startingStack).toBeLessThanOrEqual(MAX_TABLE_CHIPS);
+      expect(Number.isSafeInteger(p.stack)).toBe(true);
+    }
+    expect(h.players.find((p) => p.id === "a")!.startingStack).toBe(100);
+  });
+
+  test("a stack that reads too big the first time is rejected", () => {
+    const { seat } = jumpingStack(0);
+    expect(() => startHand(literal([seat, { id: "b", stack: 100 }]), seeded(), tableBlinds)).toThrow(InvalidStackError);
+  });
+
+  test("seats, each seat slot and the button are read once each", () => {
+    const counts = { seats: 0, slot: 0, button: 0 };
+    const inner: (Seat | null)[] = [{ id: "a", stack: 100 }, null, { id: "b", stack: 100 }];
+    const seats = new Proxy(inner, {
+      get(target, key, receiver) {
+        if (key === "0") counts.slot++;
+        return Reflect.get(target, key, receiver) as unknown;
+      },
+    });
+    const table = {
+      get seats() { counts.seats++; return seats; },
+      get button() { counts.button++; return counts.button === 1 ? 0 : 1; },
+    } as unknown as Table;
+    const h = startHand(table, seeded(), tableBlinds);
+    expect(counts).toEqual({ seats: 1, slot: 1, button: 1 });
+    // The button read (0) is the one used: it moves on to seat 2, and the hand records 0 as its start.
+    expect(h.button).toBe(2);
+    expect(h.startingButton).toBe(0);
+  });
+
+  test("ordinary bad tables still get the same errors", () => {
+    expect(() => deal(literal(players(9)))).toThrow(`A table has at most ${MAX_PLAYERS} seats, got 9`);
+    expect(() => deal(literal([{ id: "a", stack: 5 }, undefined]))).toThrow("Every seat must be a player or null");
+    expect(() => deal({ seats: { length: 2 } } as unknown as Table)).toThrow("A table must have a seats array");
+    expect(() => deal(literal([{ id: "a", stack: 5 }, { id: "a", stack: 5 }]))).toThrow(DuplicatePlayerIdError);
+    expect(() => deal(literal([{ id: "a", stack: 5 }, { id: "b", stack: 2.5 }]))).toThrow(InvalidStackError);
+  });
+});
+
+describe("regression (CLB-44): nextHand reads each seat once and uses only what it checked", () => {
+  test("a stack getter on a seat passed to nextHand cannot break chip conservation", () => {
+    const base = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }]);
+    const done = foldOut(base);
+    for (const later of [1e17 + 1, 5e15, 1_000, 0]) {
+      let reads = 0;
+      const a = { id: "a", get stack() { return reads++ < 1 ? 100 : later; } };
+      const n = nextHand(literal([a, base.seats[1]], base.button), done);
+      expect(reads).toBe(1);
+      expect(n.table.seats.reduce((s, p) => s + (p ? p.stack : 0), 0)).toBe(200);
+      for (const s of n.table.seats) expect(s && Object.getOwnPropertyDescriptor(s, "stack")?.get).toBeUndefined();
+    }
+  });
+
+  test("an id getter on a seat passed to nextHand is read once and cannot turn the table into duplicates", () => {
+    const base = createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }]);
+    const done = foldOut(base);
+    let reads = 0;
+    const a = { get id() { return reads++ < 1 ? "a" : "b"; }, stack: 100 };
+    const n = nextHand(literal([a, base.seats[1]], base.button), done);
+    expect(reads).toBe(1);
+    expect(n.table.seats.map((s) => s?.id)).toEqual(["a", "b"]);
+    // The next hand starts and settles normally.
+    const next = foldOut(n.table);
+    expect(next.players.reduce((s, p) => s + p.stack, 0)).toBe(200);
+  });
+});

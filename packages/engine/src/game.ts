@@ -1,4 +1,4 @@
-import { assertValidPlayerId, assertValidTable, nextButton, TableError, type HandState, type Seat, type Table } from "./table";
+import { assertValidPlayerId, assertValidTable, nextButton, snapshotTable, TableError, type HandState, type Seat, type Table } from "./table";
 
 /** What a finished hand leaves behind for the next one. */
 export interface NextHand {
@@ -26,7 +26,10 @@ const total = (seats: readonly (Seat | null)[]): number => seats.reduce((s, p) =
  * seats with chips, each player's starting stack equals their seat's stack, the table's button is the
  * one the hand started with (startingButton), and the hand's button is nextButton(table). So an old or repeated result can never be applied to a later table (CLB-35).
  */
-export function nextHand(table: Table, hand: HandState): NextHand {
+export function nextHand(callerTable: Table, hand: HandState): NextHand {
+  // Read the table once into our own copy, check it and use only it, so a getter on a seat cannot
+  // make the checked table differ from the one used (CLB-44, invariants 1 and 3).
+  const table = snapshotTable(callerTable);
   assertValidTable(table);
   if (hand.stage !== "complete") {
     throw new TableError(`The hand must be paid out before the next one (stage is "${hand.stage}")`);
