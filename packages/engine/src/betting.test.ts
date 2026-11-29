@@ -1,12 +1,12 @@
 import { describe, expect, test } from "vitest";
 import {
-  applyAction, createDeck, createTable, legalActions, settleHand, settleShowdown, shuffle, startHand,
+  applyAction, createDeck, createTable, legalActions, settleHand, settleShowdown, shuffle, seededRandomInt, startHand,
   type Action, type HandState, type Seat,
 } from "./index";
 
 const blinds = { small: 5, big: 10 };
 const mk = (stacks: number[]): HandState =>
-  settleHand(startHand(createTable(stacks.map((stack, i): Seat => ({ id: `p${i}`, stack }))), shuffle(createDeck(), 7), blinds));
+  settleHand(startHand(createTable(stacks.map((stack, i): Seat => ({ id: `p${i}`, stack }))), shuffle(createDeck(), seededRandomInt(7)), blinds));
 const total = (h: HandState) => h.pot + h.players.reduce((s, p) => s + p.stack + p.bet, 0);
 const act = (h: HandState, id: string, a: Action): HandState => {
   const r = applyAction(h, id, a);
@@ -279,7 +279,7 @@ describe("end of round and hand", () => {
 });
 
 describe("short all-in big blind (CLB-31): everyone else still calls the full big blind", () => {
-  const start = (seats: Seat[], seed = 1) => settleHand(startHand(createTable(seats), shuffle(createDeck(), seed), blinds));
+  const start = (seats: Seat[], seed = 1) => settleHand(startHand(createTable(seats), shuffle(createDeck(), seededRandomInt(seed)), blinds));
   const stack = (h: HandState, id: string) => h.players.find((p) => p.id === id)!.stack;
   const chips = (seats: Seat[]) => seats.reduce((s, p) => s + p.stack, 0);
   const shortBB: Seat[] = [{ id: "btn", stack: 100 }, { id: "sb", stack: 100 }, { id: "bb", stack: 3 }];

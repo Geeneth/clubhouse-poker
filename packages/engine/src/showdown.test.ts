@@ -1,13 +1,13 @@
 import { describe, expect, test } from "vitest";
 import {
-  applyAction, buildPots, createDeck, createTable, settleHand, settleShowdown, shuffle, startHand,
+  applyAction, buildPots, createDeck, createTable, settleHand, settleShowdown, shuffle, seededRandomInt, startHand,
   type Action, type Card, type HandState, type Seat,
 } from "./index";
 
 const c = (rank: number, suit: Card["suit"]): Card => ({ rank, suit }) as Card;
 const blinds = { small: 5, big: 10 };
 const mk = (stacks: number[], seed = 7): HandState =>
-  settleHand(startHand(createTable(stacks.map((stack, i): Seat => ({ id: `p${i}`, stack }))), shuffle(createDeck(), seed), blinds));
+  settleHand(startHand(createTable(stacks.map((stack, i): Seat => ({ id: `p${i}`, stack }))), shuffle(createDeck(), seededRandomInt(seed)), blinds));
 const act = (h: HandState, id: string, a: Action): HandState => {
   const r = applyAction(h, id, a);
   if (!r.ok) throw new Error(r.reason);
@@ -155,7 +155,7 @@ describe("settleShowdown", () => {
     // Before the fix, winnings/payouts were plain objects, so the winner's stack became
     // "0[object Object]" and their 200 chips vanished.
     const table = createTable([{ id: "__proto__", stack: 100 }, { id: "x", stack: 100 }]);
-    let h = settleHand(startHand(table, shuffle(createDeck(), 7), blinds));
+    let h = settleHand(startHand(table, shuffle(createDeck(), seededRandomInt(7)), blinds));
     while (h.stage === "betting") h = act(h, h.players.find((p) => p.seat === h.toAct)!.id, { type: "allIn" });
     expect(h.stage).toBe("showdown");
     const holes = new Map<string, [Card, Card]>([
@@ -180,7 +180,7 @@ describe("settleShowdown", () => {
   test("ids that look like Object properties are paid like any other id", () => {
     for (const ids of [["constructor", "toString"], ["hasOwnProperty", "valueOf"], ["__proto__", "constructor"]]) {
       const table = createTable(ids.map((id) => ({ id, stack: 100 })));
-      let h = settleHand(startHand(table, shuffle(createDeck(), 3), blinds));
+      let h = settleHand(startHand(table, shuffle(createDeck(), seededRandomInt(3)), blinds));
       while (h.stage === "betting") h = act(h, h.players.find((p) => p.seat === h.toAct)!.id, { type: "allIn" });
       const r = settleShowdown(h);
       expect(chips(r.hand)).toBe(200);

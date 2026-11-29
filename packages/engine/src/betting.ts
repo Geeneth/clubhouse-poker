@@ -1,4 +1,4 @@
-import { dealNextStreet, type HandSeat, type HandState } from "./table";
+import { dealNextStreet, isValidPlayerId, MAX_PLAYER_ID_LENGTH, type HandSeat, type HandState } from "./table";
 
 /** A legal action. Bet/raise amounts are the player's total bet on this street ("raise to"). */
 export type LegalAction =
@@ -80,6 +80,7 @@ export function settleHand(hand: HandState): HandState {
 
 /** Why this player cannot act now, or null if it is their turn. */
 function whyNotTurn(hand: HandState, id: string): string | null {
+  if (!isValidPlayerId(id)) return `Invalid player id (must be a string of 1 to ${MAX_PLAYER_ID_LENGTH} characters)`;
   const p = hand.players.find((x) => x.id === id);
   if (!p) return `Unknown player ${id}`;
   if (hand.stage !== "betting") return "The betting is over for this hand";
@@ -109,6 +110,7 @@ export function legalActions(hand: HandState): LegalAction[] {
 
 /**
  * Apply an action by player `id`. Returns the new hand, or a rejection with a reason
+ * (an id that is not a valid player id is rejected too, never matched loosely)
  * (the input hand is never modified).
  */
 export function applyAction(hand: HandState, id: string, action: Action): ActionResult {
