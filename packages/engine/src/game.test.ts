@@ -211,14 +211,26 @@ describe("nextHand only accepts a hand started from the table it is given (CLB-3
     expect(() => nextHand(t1, s2)).toThrow(TableError);
   });
 
-  // KNOWN GAP (CLB-35, needs a decision): t3 is {a:100, b:100, button:1} and hand 1 was started from
-  // t1 {a:100, b:100, button:null}. Both give nextButton = 0 and the same stacks, so hand 1 looks
-  // exactly like a hand started from t3, and the starting-stack and button checks cannot tell them
-  // apart. Rejecting it needs a hand identity (e.g. a hand counter on Table and HandState).
-  // test.fails passes while nextHand still accepts it; once that is fixed, turn this into a normal test.
-  test.fails("the ticket's repro: an old hand against a newer table with the same stacks throws", () => {
+  test("the ticket's repro: an old hand against a newer table with the same stacks throws", () => {
     const { s1, t3 } = chain();
+    // t3 {a:100, b:100, button:1} has the same stacks and next button as t1 {button:null}, so only
+    // startingButton tells them apart. Before the fix this returned {a:99, b:101, button:0}.
+    expect(s1.startingButton).toBeNull();
     expect(() => nextHand(t3, s1)).toThrow(TableError);
+  });
+
+  test("startHand records the table's button before the hand as startingButton", () => {
+    const { t1, s1, t2, s2 } = chain();
+    expect(startHand(t1, shuffle(createDeck(), seededRandomInt(1)), small).startingButton).toBe(t1.button);
+    expect(s1.startingButton).toBeNull();
+    expect(s2.startingButton).toBe(t2.button);
+    expect(t2.button).toBe(0);
+  });
+
+  test("a hand whose startingButton was changed is rejected", () => {
+    const { t2, s2 } = chain();
+    expect(() => nextHand(t2, { ...s2, startingButton: null })).toThrow(TableError);
+    expect(() => nextHand(t2, { ...s2, startingButton: 1 })).toThrow(TableError);
   });
 
   test("applying the same result twice is rejected", () => {

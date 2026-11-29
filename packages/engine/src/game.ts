@@ -23,8 +23,8 @@ const total = (seats: readonly (Seat | null)[]): number => seats.reduce((s, p) =
  * Throws a TableError if the table is malformed (see assertValidTable), the hand is not finished
  * or it does not belong to this table (InvalidPlayerIdError if a player id in the hand is not a valid id).
  * A hand belongs to the table only if it was started from it: its players are exactly the table's
- * seats with chips, each player's starting stack equals their seat's stack, and the hand's button is
- * nextButton(table). So an old or repeated result can never be applied to a later table (CLB-35).
+ * seats with chips, each player's starting stack equals their seat's stack, the table's button is the
+ * one the hand started with (startingButton), and the hand's button is nextButton(table). So an old or repeated result can never be applied to a later table (CLB-35).
  */
 export function nextHand(table: Table, hand: HandState): NextHand {
   assertValidTable(table);
@@ -49,6 +49,9 @@ export function nextHand(table: Table, hand: HandState): NextHand {
   const dealtIn = table.seats.filter((s) => s !== null && s.stack > 0).length;
   if (stacks.size !== dealtIn) {
     throw new TableError(`The hand has ${stacks.size} players but this table has ${dealtIn} with chips: the hand was not started from this table`);
+  }
+  if (hand.startingButton !== table.button) {
+    throw new TableError(`The hand was started with the button on ${hand.startingButton === null ? "no seat" : `seat ${hand.startingButton}`}, but this table has it on ${table.button === null ? "no seat" : `seat ${table.button}`}: the hand was not started from this table`);
   }
   if (hand.button !== nextButton(table)) {
     throw new TableError(`The hand's button is seat ${hand.button}, but a hand started from this table has it on seat ${nextButton(table)}`);
