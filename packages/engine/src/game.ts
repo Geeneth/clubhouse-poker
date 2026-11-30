@@ -59,7 +59,8 @@ export function nextHand(callerTable: Table, hand: HandState): NextHand {
   if (hand.button !== nextButton(table)) {
     throw new TableError(`The hand's button is seat ${hand.button}, but a hand started from this table has it on seat ${nextButton(table)}`);
   }
-  const seats = table.seats.map((s, i) => (s ? { ...s, stack: stacks.get(i) ?? s.stack } : null));
+  // Copy id explicitly: a spread drops fields that come from a prototype or getter (CLB-47).
+  const seats = table.seats.map((s, i) => (s ? { id: s.id, stack: stacks.get(i) ?? s.stack } : null));
   if (total(seats) !== total(table.seats)) {
     throw new TableError(`Chips are not conserved: the table had ${total(table.seats)}, the hand leaves ${total(seats)}`);
   }
