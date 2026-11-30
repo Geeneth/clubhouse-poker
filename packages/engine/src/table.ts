@@ -137,6 +137,41 @@ export function assertValidTable(table: Table): void {
   }
 }
 
+/**
+ * Read a table handed to the engine exactly once into the engine's own plain copy: `seats` and
+ * `seats.length` once, each seat slot once, and each seat's `id` and `stack` once into a new
+ * { id, stack } object; `button` once. No method of the caller's arrays or objects is called, so a
+ * getter, Proxy or later change cannot make what is used differ from what was checked (CLB-44,
+ * invariants 1 and 3). Only the shape needed to read safely is checked here (a seats array of at most
+ * MAX_PLAYERS slots); the copy must then be checked with assertValidTable and used from then on
+ * instead of the caller's table. Values that are not objects (undefined, numbers, ...) are copied
+ * as they are, so assertValidTable rejects them with its usual message; empty slots stay empty.
+ */
+export function snapshotTable(table: Table): Table {
+  if (typeof table !== "object" || table === null) throw new TableError("A table must have a seats array");
+  const seats: unknown = table.seats;
+  const button: unknown = table.button;
+  if (!Array.isArray(seats)) throw new TableError("A table must have a seats array");
+  const length: unknown = seats.length;
+  if (typeof length !== "number" || !Number.isInteger(length) || length < 0) {
+    throw new TableError("A table must have a seats array");
+  }
+  if (length > MAX_PLAYERS) throw new TableError(`A table has at most ${MAX_PLAYERS} seats, got ${length}`);
+  const copy: (Seat | null)[] = new Array<Seat | null>(length);
+  for (let i = 0; i < length; i++) {
+    const s: unknown = seats[i];
+    // An empty slot stays empty (CLB-45 decides how empty slots are treated).
+    if (s === undefined && !(i in seats)) continue;
+    if (typeof s === "object" && s !== null) {
+      const { id, stack } = s as { id?: unknown; stack?: unknown };
+      copy[i] = { id, stack } as Seat;
+    } else {
+      copy[i] = s as Seat | null;
+    }
+  }
+  return { seats: copy, button: button as number | null };
+}
+
 /** A seated player. A stack of 0 means busted. */
 export interface Seat {
   readonly id: string;
@@ -317,12 +352,14 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
   }
   const handBlinds: Blinds = { small, big };
   // Tables can be built outside createTable, so the whole table is checked again, before dealing.
-  assertValidTable(table);
+  // Read the table once into our own copy, check that copy and use only it from here on (CLB-44).
+  const own = snapshotTable(table);
+  assertValidTable(own);
   // Deal only from our own checked copy, never from the caller's array or card objects (CLB-43).
   const ownDeck = checkDeck(deck);
-  const button = nextButton(table);
-  const seatCount = table.seats.length;
-  const active = activeSeats(table);
+  const button = nextButton(own);
+  const seatCount = own.seats.length;
+  const active = activeSeats(own);
   const headsUp = active.length === 2;
   const smallBlindSeat = headsUp ? button : nextIn(active, button, seatCount);
   const bigBlindSeat = nextIn(active, smallBlindSeat, seatCount);
@@ -346,7 +383,7 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
   }
 
   const players: HandSeat[] = active.map((s) => {
-    const p = table.seats[s]!;
+    const p = own.seats[s]!;
     const owed = s === smallBlindSeat ? small : s === bigBlindSeat ? big : 0;
     const bet = Math.min(owed, p.stack);
     const stack = p.stack - bet;
@@ -369,7 +406,7 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
 
   // The amount to call preflop is the full big blind, even if a blind was posted short because
   // that player was all-in (standard casino rule, CLB-31).
-  return { street: "preflop", button, startingButton: table.button, smallBlindSeat, bigBlindSeat, blinds: handBlinds, players, board: [], pot: 0,
+  return { street: "preflop", button, startingButton: own.button, smallBlindSeat, bigBlindSeat, blinds: handBlinds, players, board: [], pot: 0,
     stage: "betting", currentBet: big, minRaise: big, toAct, deck: rest };
 }
 
