@@ -252,3 +252,61 @@ describe("regression (CLB-41): blinds are capped at MAX_TABLE_CHIPS", () => {
     expect(h.minRaise).toBe(10);
   });
 });
+
+describe("regression (CLB-39): the table's button is checked", () => {
+  const four = () => ["a", "b", "c", "d"].map((id) => ({ id, stack: 100 }));
+  // Built directly (not with literal) so an undefined button is not defaulted to null.
+  const start = (button: unknown) => startHand({ seats: four(), button } as unknown as Table, createDeck(), { small: 5, big: 10 });
+
+  test("button 1 moves to seat 2 (the ticket's control case)", () => {
+    expect(start(1).button).toBe(2);
+  });
+
+  test("button '1' (string) throws TableError instead of skipping to seat 3", () => {
+    expect(() => start("1")).toThrow(TableError);
+    expect(() => start("1")).toThrow('Invalid button: "1"');
+  });
+
+  test("button '2' (string) throws TableError instead of going back to seat 1", () => {
+    expect(() => start("2")).toThrow(TableError);
+  });
+
+  test.each([
+    ["negative", -1],
+    ["fractional", 1.5],
+    ["NaN", NaN],
+    ["Infinity", Infinity],
+    ["-Infinity", -Infinity],
+    ["out of range (4 seats)", 4],
+    ["out of range (99)", 99],
+    ["out of range (2**31)", 2 ** 31],
+    ["undefined", undefined],
+    ["boolean", true],
+    ["object", {}],
+  ])("%s button throws a clear TableError", (_, button) => {
+    expect(() => start(button)).toThrow(TableError);
+    expect(() => start(button)).toThrow("must be null or a whole number from 0 to 3");
+    expect(() => start(button)).not.toThrow("No seat found");
+  });
+
+  test("assertValidTable itself rejects a bad button", () => {
+    expect(() => assertValidTable(literal(four(), 99))).toThrow(TableError);
+  });
+
+  test("null and every valid index still work, and the button moves one seat", () => {
+    expect(start(null).button).toBe(0);
+    for (const b of [0, 1, 2, 3]) expect(start(b).button).toBe((b + 1) % 4);
+  });
+
+  test("the button may sit on an empty or busted seat", () => {
+    const seats = [{ id: "a", stack: 100 }, null, { id: "c", stack: 0 }, { id: "d", stack: 100 }];
+    expect(startHand(literal(seats, 1), createDeck(), blinds).button).toBe(3);
+    expect(startHand(literal(seats, 2), createDeck(), blinds).button).toBe(3);
+  });
+
+  test("nextHand rejects a table with a bad button", () => {
+    const t = literal(four(), 0);
+    const h = foldOut(t);
+    expect(() => nextHand({ ...t, button: "0" } as unknown as Table, h)).toThrow(TableError);
+  });
+});
