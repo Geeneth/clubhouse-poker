@@ -72,6 +72,17 @@ describe("parseClientMessage: act", () => {
     expect(parseClientMessage(raw)).toEqual({ ok: true, message: { type: "act", action: { type: "fold" } } });
   });
 
+  test("keeps a whole-number turnId and rejects any other (CLB-60)", () => {
+    expect(parseClientMessage(JSON.stringify({ type: "act", action: { type: "check" }, turnId: 7 }))).toEqual({
+      ok: true,
+      message: { type: "act", action: { type: "check" }, turnId: 7 },
+    });
+    for (const turnId of ["7", 1.5, null, {}, 2 ** 60]) {
+      const r = parseClientMessage(JSON.stringify({ type: "act", action: { type: "check" }, turnId }));
+      expect(r).toMatchObject({ ok: false, code: "BAD_MESSAGE", requestType: "act" });
+    }
+  });
+
   test("passes non-integer amounts on for the engine to reject", () => {
     expect(parseClientMessage('{"type":"act","action":{"type":"bet","amount":12.5}}')).toEqual({
       ok: true,

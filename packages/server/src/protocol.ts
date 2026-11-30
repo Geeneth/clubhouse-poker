@@ -74,10 +74,14 @@ export type PlayerAction =
 /**
  * Phone: act in the current hand. The server acts for the player this connection joined as; any
  * player id, seat or token in the message is ignored.
+ * `turnId` is optional but recommended: send the view's `turnId` from when the player tapped. If that
+ * turn is already over (for example the turn timer already checked or folded for them) the action is
+ * rejected with `TURN_OVER`, even if it's this player's turn again.
  */
 export interface ActMessage {
   readonly type: "act";
   readonly action: PlayerAction;
+  readonly turnId?: number;
 }
 
 /**
@@ -212,6 +216,13 @@ export interface TableView {
   readonly bigBlind: string;
   /** Player id of whose turn it is, or null when nobody can act. */
   readonly toAct: string | null;
+  /**
+   * When the acting player's time runs out, in epoch milliseconds (server clock), or null when nobody
+   * can act. Then the server checks for them if checking is legal, otherwise folds.
+   */
+  readonly turnEndsAt: number | null;
+  /** Identifies the current turn (a new one starts after every action), or null when nobody can act. */
+  readonly turnId: number | null;
   /** Every seated player, in seat order. */
   readonly players: readonly TablePlayerView[];
 }
@@ -307,6 +318,8 @@ export type ErrorCode =
   | "RECONNECT_FAILED"
   /** The night is over: no more hands, actions or lobby changes. */
   | "GAME_OVER"
+  /** The action was for a turn that is already over (the turn timer acted, or someone else's turn began). */
+  | "TURN_OVER"
   /** Something went wrong on the server. Nothing changed. */
   | "INTERNAL_ERROR";
 

@@ -1,8 +1,10 @@
-// Rooms and lobby: an in-memory room store. No sockets and no timers (CLB-55).
+// Rooms and lobby: an in-memory room store. No sockets and no timers (CLB-55); it reads a clock only to
+// stamp turn deadlines (CLB-60), and the server runs the timers.
 // Game rules (player counts, valid stacks) stay in the engine; starting a game calls createTable.
 import { randomBytes, randomInt as cryptoRandomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   createTable,
+  legalActions,
   MAX_STACK,
   nextHand as engineNextHand,
   type Action,
@@ -86,6 +88,19 @@ export interface NextHandOutcome {
   readonly gameOver: GameOver | null;
 }
 
+/**
+ * The acting player's turn clock (CLB-60). A new turn, with a new id, starts every time the engine
+ * hands the action to a player, even if it's the same player again (say, first to act on the next street).
+ */
+export interface TurnClock {
+  /** Counts up through the room's night. Lets a timer or a late action tell whether its turn is still on. */
+  readonly id: number;
+  /** Whose turn it is. */
+  readonly playerId: string;
+  /** When their time runs out, in epoch milliseconds (from the store's clock). */
+  readonly endsAt: number;
+}
+
 export interface Room {
   readonly code: string;
   /** The host's secret, for the table screen to reconnect. Never send it to anyone but the host. */
@@ -103,6 +118,8 @@ export interface Room {
   readonly hand: LiveHand | null;
   /** Set once the night is over (phase "over"). */
   readonly gameOver: GameOver | null;
+  /** The current turn's clock, or null when nobody can act (between hands, or once the night is over). */
+  readonly turn: TurnClock | null;
 }
 
 export type RoomErrorReason =
@@ -114,7 +131,8 @@ export type RoomErrorReason =
   | "GAME_STARTED"
   | "INVALID_SETTINGS"
   | "NO_GAME"
-  | "GAME_OVER";
+  | "GAME_OVER"
+  | "TURN_OVER";
 
 export class RoomError extends Error {
   readonly reason: RoomErrorReason;
@@ -143,6 +161,8 @@ export interface RoomStoreOptions {
    * engine's seededRandomInt to get known decks; a live server must never do that.
    */
   readonly shuffleRandomInt?: EngineRandomInt;
+  /** The current time in epoch milliseconds, for turn deadlines. Defaults to Date.now; tests pass a fake clock. */
+  readonly now?: () => number;
 }
 
 /** Who a secret token belongs to in a room: the host (table screen) or one of the players. */
@@ -187,6 +207,9 @@ interface MutableRoom {
   gameOver: GameOver | null;
   /** Players who busted, in the order they busted. */
   busts: Bust[];
+  turn: TurnClock | null;
+  /** Id of the last turn started in this room. */
+  lastTurnId: number;
 }
 
 /**
@@ -224,10 +247,12 @@ export class RoomStore {
   private readonly rooms = new Map<string, MutableRoom>();
   private readonly randomInt: RandomInt;
   private readonly shuffleRandomInt: EngineRandomInt;
+  private readonly now: () => number;
 
   constructor(options: RoomStoreOptions = {}) {
     this.randomInt = options.randomInt ?? ((max) => cryptoRandomInt(max));
     this.shuffleRandomInt = options.shuffleRandomInt ?? ((max) => cryptoRandomInt(max));
+    this.now = options.now ?? (() => Date.now());
   }
 
   /** Create a room in the lobby with default settings. Returns its unique room code. */
@@ -248,6 +273,8 @@ export class RoomStore {
           hand: null,
           gameOver: null,
           busts: [],
+          turn: null,
+          lastTurnId: 0,
         });
         return code;
       }
@@ -268,6 +295,7 @@ export class RoomStore {
       table: room.table,
       hand: room.hand,
       gameOver: room.gameOver,
+      turn: room.turn,
     };
   }
 
@@ -362,6 +390,7 @@ export class RoomStore {
     room.table = table;
     room.hand = hand;
     room.phase = "playing";
+    this.startTurn(room);
     return table;
   }
 
@@ -392,13 +421,36 @@ export class RoomStore {
    * if it rejects the action, its reason is returned and nothing changes. The caller must have
    * identified the player from their own connection, never from an id the client sent.
    */
-  act(code: unknown, playerId: string, action: Action): PlayOutcome {
+  act(code: unknown, playerId: string, action: Action, turnId?: number): PlayOutcome {
     const room = this.requireRoom(code);
     if (room.phase === "over") throw new RoomError("GAME_OVER", "This night is over.");
     if (room.phase !== "playing" || room.hand === null) throw new RoomError("NO_GAME", "The game hasn't started yet.");
+    // An action sent for a turn that has already ended (for example, one the timer already played)
+    // is rejected, even when the same player happens to be acting again.
+    if (turnId !== undefined && room.turn?.id !== turnId) {
+      throw new RoomError("TURN_OVER", "Too late: that turn is over.");
+    }
     const outcome = playAction(room.hand, playerId, action);
-    if (outcome.ok) room.hand = outcome.live;
+    if (outcome.ok) {
+      room.hand = outcome.live;
+      this.startTurn(room);
+    }
     return outcome;
+  }
+
+  /**
+   * The turn timer ran out (CLB-60): the acting player checks if the engine allows it, otherwise
+   * folds, applied through the engine like any other action. `turnId` is the turn the timer was set
+   * for; if that turn has already ended (the player acted, or the hand or night is over) nothing
+   * happens and null is returned. The caller decides when time is up; this does not read the clock.
+   */
+  timeOut(code: unknown, turnId: number): PlayOutcome | null {
+    const room = typeof code === "string" ? this.rooms.get(normalizeRoomCode(code)) : undefined;
+    if (!room || room.phase !== "playing" || room.hand === null || room.turn?.id !== turnId) return null;
+    const action: Action = legalActions(room.hand.hand).some((a) => a.type === "check")
+      ? { type: "check" }
+      : { type: "fold" };
+    return this.act(room.code, room.turn.playerId, action, turnId);
   }
 
   /**
@@ -418,6 +470,7 @@ export class RoomStore {
     const outcome = this.settle(room);
     if (outcome.gameOver) return outcome;
     room.hand = dealHand(room.table!, blindsForHand(room.settings.startingStack), this.shuffleRandomInt, number + 1);
+    this.startTurn(room);
     return outcome;
   }
 
@@ -468,7 +521,29 @@ export class RoomStore {
 
   private finish(room: MutableRoom, how: Pick<GameOver, "reason" | "winner">, table: Table = room.table!): void {
     room.phase = "over";
+    room.turn = null;
     room.gameOver = { ...how, standings: finalStandings(room, table, room.busts) };
+  }
+
+  /**
+   * Start a fresh turn clock for whoever the engine says acts next, or clear it if nobody can act.
+   * Called every time the hand changes, so every action gets a new turn with the full time.
+   * (CLB-63's pause can keep `endsAt - now` and start the clock again from it.)
+   */
+  private startTurn(room: MutableRoom): void {
+    const h = room.hand?.hand;
+    const seat = h && h.stage === "betting" ? h.toAct : null;
+    const player = seat === null || !h ? undefined : h.players.find((p) => p.seat === seat);
+    if (room.phase !== "playing" || !player) {
+      room.turn = null;
+      return;
+    }
+    room.lastTurnId += 1;
+    room.turn = {
+      id: room.lastTurnId,
+      playerId: player.id,
+      endsAt: this.now() + room.settings.turnTimerSeconds * 1000,
+    };
   }
 
   private requireRoom(code: unknown): MutableRoom {
