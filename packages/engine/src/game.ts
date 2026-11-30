@@ -31,14 +31,28 @@ export function nextHand(callerTable: Table, hand: HandState): NextHand {
   // make the checked table differ from the one used (CLB-44, invariants 1 and 3).
   const table = snapshotTable(callerTable);
   assertValidTable(table);
-  if (hand.stage !== "complete") {
-    throw new TableError(`The hand must be paid out before the next one (stage is "${hand.stage}")`);
+  // Read the hand once too: each top-level field and each player's fields go into locals, every check
+  // runs on those locals and only they are used afterwards, so a getter or Proxy can't pass a check
+  // and then answer differently (CLB-50).
+  const stage = hand.stage;
+  const pot = hand.pot;
+  const startingButton = hand.startingButton;
+  const button = hand.button;
+  const handPlayers = hand.players;
+  const count = handPlayers.length;
+  const players: { seat: number; id: string; stack: number; startingStack: number; bet: number }[] = [];
+  for (let i = 0; i < count; i++) {
+    const p = handPlayers[i]!;
+    players.push({ seat: p.seat, id: p.id, stack: p.stack, startingStack: p.startingStack, bet: p.bet });
   }
-  if (hand.pot !== 0 || hand.players.some((p) => p.bet !== 0)) {
+  if (stage !== "complete") {
+    throw new TableError(`The hand must be paid out before the next one (stage is "${stage}")`);
+  }
+  if (pot !== 0 || players.some((p) => p.bet !== 0)) {
     throw new TableError("The hand still has chips in the pot");
   }
   const stacks = new Map<number, number>();
-  for (const p of hand.players) {
+  for (const p of players) {
     assertValidPlayerId(p.id);
     const seat = table.seats[p.seat];
     if (!seat || seat.id !== p.id) throw new TableError(`Seat ${p.seat} does not hold ${p.id} at this table`);
@@ -53,11 +67,11 @@ export function nextHand(callerTable: Table, hand: HandState): NextHand {
   if (stacks.size !== dealtIn) {
     throw new TableError(`The hand has ${stacks.size} players but this table has ${dealtIn} with chips: the hand was not started from this table`);
   }
-  if (hand.startingButton !== table.button) {
-    throw new TableError(`The hand was started with the button on ${hand.startingButton === null ? "no seat" : `seat ${hand.startingButton}`}, but this table has it on ${table.button === null ? "no seat" : `seat ${table.button}`}: the hand was not started from this table`);
+  if (startingButton !== table.button) {
+    throw new TableError(`The hand was started with the button on ${startingButton === null ? "no seat" : `seat ${startingButton}`}, but this table has it on ${table.button === null ? "no seat" : `seat ${table.button}`}: the hand was not started from this table`);
   }
-  if (hand.button !== nextButton(table)) {
-    throw new TableError(`The hand's button is seat ${hand.button}, but a hand started from this table has it on seat ${nextButton(table)}`);
+  if (button !== nextButton(table)) {
+    throw new TableError(`The hand's button is seat ${button}, but a hand started from this table has it on seat ${nextButton(table)}`);
   }
   // Copy id explicitly: a spread drops fields that come from a prototype or getter (CLB-47).
   const seats = table.seats.map((s, i) => (s ? { id: s.id, stack: stacks.get(i) ?? s.stack } : null));
@@ -67,8 +81,8 @@ export function nextHand(callerTable: Table, hand: HandState): NextHand {
 
   const seated = seats.filter((s): s is Seat => s !== null);
   const busted = seated.filter((s) => s.stack === 0).map((s) => s.id);
-  const knockedOut = hand.players.filter((p) => p.stack === 0).map((p) => p.id);
+  const knockedOut = seats.flatMap((s, i) => (s && s.stack === 0 && stacks.has(i) ? [s.id] : []));
   const withChips = seated.filter((s) => s.stack > 0);
   const gameOver = withChips.length === 1 ? { winner: withChips[0]!.id } : null;
-  return { table: { seats, button: hand.button }, busted, knockedOut, gameOver };
+  return { table: { seats, button }, busted, knockedOut, gameOver };
 }

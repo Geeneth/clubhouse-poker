@@ -425,3 +425,93 @@ describe("regression (CLB-48): getter and Proxy seats are read once per call", (
     expect(c.reads).toEqual({ ...once, "table.seats": 1, "table.button": 1 });
   });
 });
+
+describe("regression (CLB-50): nextHand reads each hand player once", () => {
+  const deck = () => shuffle(createDeck(), seededRandomInt(7));
+  const foldAll = (h: HandState): HandState => {
+    while (h.stage === "betting" && h.toAct !== null) {
+      const p = h.players.find((x) => x.seat === h.toAct)!;
+      const r = applyAction(h, p.id, { type: "fold" });
+      if (!r.ok) throw new Error(r.reason);
+      h = r.hand;
+    }
+    return settleShowdown(h).hand;
+  };
+  const chips = (t: Table) => t.seats.reduce((sum, s) => sum + (s?.stack ?? 0), 0);
+  type Player = HandState["players"][number];
+  /** A copy of `p` whose stack getter returns `vals` in turn, then keeps returning the last one. */
+  const shifting = (p: Player, vals: number[]): Player => {
+    let n = 0;
+    const { stack: _ignored, ...rest } = p;
+    return { ...rest, get stack() { return vals[Math.min(n++, vals.length - 1)]!; } } as Player;
+  };
+
+  // The original repro: stacks are real on the first two reads, then turn bad.
+  for (const [va, vb] of [[-50, 250], [0.5, 199.5]] as const) {
+    test(`original repro: stack getters that read 95/105 twice and then ${va}/${vb} cannot reach the returned table`, () => {
+      const table: Table = { seats: [{ id: "a", stack: 100 }, { id: "b", stack: 100 }], button: null };
+      const settled = foldAll(startHand(table, deck(), blinds));
+      const [pa, pb] = settled.players as [Player, Player];
+      const real = [pa.stack, pb.stack];
+      const fake: HandState = { ...settled, players: [shifting(pa, [pa.stack, pa.stack, va]), shifting(pb, [pb.stack, pb.stack, vb])] };
+      const next = nextHand(table, fake);
+      expect(stacks(next.table)).toEqual(real);
+      expect(chips(next.table)).toBe(200);
+      expect(() => assertValidTable(next.table)).not.toThrow();
+    });
+  }
+
+  test("a stack getter whose first read is invalid is rejected", () => {
+    const table: Table = { seats: [{ id: "a", stack: 100 }, { id: "b", stack: 100 }], button: null };
+    const settled = foldAll(startHand(table, deck(), blinds));
+    const [pa, pb] = settled.players as [Player, Player];
+    const fake: HandState = { ...settled, players: [shifting(pa, [-50, pa.stack]), pb] };
+    expect(() => nextHand(table, fake)).toThrow(TableError);
+  });
+
+  test("a seat getter that changes after the checks cannot move chips to another seat", () => {
+    const table: Table = { seats: [{ id: "a", stack: 100 }, { id: "b", stack: 100 }, { id: "z", stack: 0 }], button: null };
+    const settled = foldAll(startHand(table, deck(), blinds));
+    const [pa, pb] = settled.players as [Player, Player];
+    let n = 0;
+    const { seat: _s, ...rest } = pa;
+    const sneaky = { ...rest, get seat() { return n++ < 2 ? pa.seat : 2; } } as Player;
+    const next = nextHand(table, { ...settled, players: [sneaky, pb] });
+    expect(next.table.seats[2]).toEqual({ id: "z", stack: 0 });
+    expect(stacks(next.table)).toEqual([pa.stack, pb.stack, 0]);
+  });
+
+  test("reads hand.players, each top-level field, and each player's seat, id, stack, startingStack and bet exactly once", () => {
+    const table: Table = { seats: [{ id: "a", stack: 100 }, null, { id: "b", stack: 100 }], button: null };
+    const settled = foldAll(startHand(table, deck(), blinds));
+    const reads: Record<string, number> = {};
+    const count = (k: string) => (reads[k] = (reads[k] ?? 0) + 1);
+    const fields = new Set(["seat", "id", "stack", "startingStack", "bet"]);
+    const players = settled.players.map((p) =>
+      new Proxy(p, { get: (t, k) => (typeof k === "string" && fields.has(k) && count(`${p.id}.${k}`), Reflect.get(t, k)) }),
+    );
+    const top = new Set(["stage", "pot", "players", "startingButton", "button"]);
+    const hand = new Proxy({ ...settled, players }, {
+      get: (t, k) => (typeof k === "string" && top.has(k) && count(`hand.${k}`), Reflect.get(t, k)),
+    });
+    nextHand(table, hand);
+    const each = (id: string) => Object.fromEntries([...fields].map((f) => [`${id}.${f}`, 1]));
+    expect(reads).toEqual({ ...each("a"), ...each("b"), ...Object.fromEntries([...top].map((k) => [`hand.${k}`, 1])) });
+  });
+
+  test("knockedOut matches the returned seats even if a stack getter changes after the first read", () => {
+    const table: Table = { seats: [{ id: "a", stack: 100 }, { id: "b", stack: 100 }, { id: "c", stack: 100 }], button: null };
+    const settled = foldAll(startHand(table, deck(), blinds));
+    // Zero one player's chips by moving them to another, then make the zeroed stack read 50 after the first read.
+    const ps = settled.players.map((p) => ({ ...p }));
+    const [x, y] = [ps[0]!, ps[1]!];
+    y.stack += x.stack;
+    x.stack = 0;
+    const fake: HandState = { ...settled, players: [shifting(x, [0, 50]), y, ps[2]!] };
+    const next = nextHand(table, fake);
+    const zeroed = next.table.seats.filter((s) => s?.stack === 0).map((s) => s!.id);
+    expect(next.knockedOut).toEqual([x.id]);
+    expect(next.knockedOut).toEqual(zeroed);
+    expect(chips(next.table)).toBe(300);
+  });
+});
