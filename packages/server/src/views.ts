@@ -26,7 +26,14 @@ function idAtSeat(live: LiveHand, seat: number): string {
   return p.id;
 }
 
-function tablePlayer(room: Room, seat: number, inHand: HandSeat | undefined, id: string, tableStack: number): TablePlayerView {
+function tablePlayer(
+  room: Room,
+  seat: number,
+  inHand: HandSeat | undefined,
+  id: string,
+  tableStack: number,
+  connected: ReadonlySet<string>,
+): TablePlayerView {
   return {
     id,
     nickname: nicknameOf(room, id),
@@ -34,11 +41,15 @@ function tablePlayer(room: Room, seat: number, inHand: HandSeat | undefined, id:
     stack: inHand ? inHand.stack : tableStack,
     bet: inHand ? inHand.bet : 0,
     status: inHand ? inHand.status : "out",
+    connected: connected.has(id),
   };
 }
 
-/** The public view of the room's hand: what the table screen shows. Null before the game starts. */
-export function tableView(room: Room): TableView | null {
+/**
+ * The public view of the room's hand: what the table screen shows. Null before the game starts.
+ * `connected` holds the ids of players whose phone is connected right now.
+ */
+export function tableView(room: Room, connected: ReadonlySet<string>): TableView | null {
   const live = room.hand;
   if (!live || !room.table) return null;
   const h = live.hand;
@@ -46,7 +57,7 @@ export function tableView(room: Room): TableView | null {
   room.table.seats.forEach((s, seat) => {
     if (!s) return;
     const inHand = h.players.find((p) => p.seat === seat);
-    players.push(tablePlayer(room, seat, inHand, s.id, s.stack));
+    players.push(tablePlayer(room, seat, inHand, s.id, s.stack, connected));
   });
   return {
     handNumber: live.number,
@@ -80,10 +91,10 @@ const legalActionView = (a: LegalAction): LegalActionView => {
 
 /**
  * One player's view: the table view plus their own hole cards and, on their turn, the engine's
- * legal actions. Null before the game starts.
+ * legal actions. Null before the game starts. `connected` is as for tableView.
  */
-export function playerView(room: Room, playerId: string): PlayerView | null {
-  const table = tableView(room);
+export function playerView(room: Room, playerId: string, connected: ReadonlySet<string>): PlayerView | null {
+  const table = tableView(room, connected);
   const live = room.hand;
   if (!table || !live) return null;
   const me = live.hand.players.find((p) => p.id === playerId);

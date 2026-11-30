@@ -28,19 +28,21 @@ function setup(nicknames = ["Ada", "Bob", "Cy"], seed = 7) {
 }
 
 const holeOf = (room: Room, id: string) => room.hand!.hand.players.find((p) => p.id === id)!.hole.map(cardId);
+/** Every player in the room, as connected. */
+const everyone = (room: Room) => new Set(room.players.map((p) => p.id));
 const deckOf = (room: Room) => room.hand!.hand.deck.map(cardId);
 
 describe("tableView", () => {
   test("is null before the game starts", () => {
     const store = new RoomStore();
     const code = store.createRoom();
-    expect(tableView(store.getRoom(code)!)).toBeNull();
-    expect(playerView(store.getRoom(code)!, "x")).toBeNull();
+    expect(tableView(store.getRoom(code)!, new Set())).toBeNull();
+    expect(playerView(store.getRoom(code)!, "x", new Set())).toBeNull();
   });
 
   test("shows the public state: blinds, nicknames, stacks, bets, statuses and whose turn", () => {
     const { room, joined } = setup();
-    const view = tableView(room())!;
+    const view = tableView(room(), everyone(room()))!;
     const h = room().hand!.hand;
     const idAt = (seat: number) => h.players.find((p) => p.seat === seat)!.id;
     expect(view).toEqual({
@@ -62,13 +64,25 @@ describe("tableView", () => {
         stack: h.players[seat]!.stack,
         bet: h.players[seat]!.bet,
         status: "active",
+        connected: true,
       })),
     });
   });
 
+  test("shows which players are disconnected (CLB-59)", () => {
+    const { room, joined } = setup();
+    const connected = new Set([joined[0]!.playerId, joined[2]!.playerId]);
+    const view = tableView(room(), connected)!;
+    expect(view.players.map((p) => p.connected)).toEqual([true, false, true]);
+    // A player's own view carries the same flags, and still has their cards while others are away.
+    const bobView = playerView(room(), joined[1]!.playerId, connected)!;
+    expect(bobView.table.players.map((p) => p.connected)).toEqual([true, false, true]);
+    expect(bobView.hole).toHaveLength(2);
+  });
+
   test("never contains a hole card, a deck card or a token", () => {
     const { room, joined } = setup();
-    const view = tableView(room())!;
+    const view = tableView(room(), everyone(room()))!;
     expect(cardsIn(view)).toEqual([]);
     const text = JSON.stringify(view);
     for (const j of joined) expect(text).not.toContain(j.token);
@@ -80,7 +94,7 @@ describe("tableView", () => {
     const { store, code, room, toAct } = setup(["Ada", "Bob"]);
     store.act(code, toAct(), { type: "call" });
     store.act(code, toAct(), { type: "check" });
-    const view = tableView(room())!;
+    const view = tableView(room(), everyone(room()))!;
     expect(view.street).toBe("flop");
     expect(view.board.map((c) => cardId(c as Card))).toEqual(room().hand!.hand.board.map(cardId));
     expect(cardsIn(view)).toEqual(room().hand!.hand.board.map(cardId));
@@ -92,7 +106,7 @@ describe("playerView", () => {
   test("adds only the player's own hole cards", () => {
     const { room, joined } = setup();
     for (const j of joined) {
-      const view = playerView(room(), j.playerId)!;
+      const view = playerView(room(), j.playerId, everyone(room()))!;
       expect(view.playerId).toBe(j.playerId);
       expect(view.hole!.map((c) => cardId(c as Card))).toEqual(holeOf(room(), j.playerId));
       expect(cardsIn(view)).toEqual(holeOf(room(), j.playerId));
@@ -105,7 +119,7 @@ describe("playerView", () => {
   test("lists the engine's legal actions only on the player's turn", () => {
     const { room, joined, toAct } = setup();
     for (const j of joined) {
-      const view = playerView(room(), j.playerId)!;
+      const view = playerView(room(), j.playerId, everyone(room()))!;
       if (j.playerId === toAct()) {
         expect(view.legalActions).toEqual([
           { type: "fold" },
@@ -121,7 +135,7 @@ describe("playerView", () => {
 
   test("a player not dealt in gets no hole cards", () => {
     const { room } = setup();
-    expect(playerView(room(), "someone-else")!.hole).toBeNull();
+    expect(playerView(room(), "someone-else", everyone(room()))!.hole).toBeNull();
   });
 });
 
