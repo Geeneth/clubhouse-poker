@@ -260,18 +260,34 @@ export function nextButton(table: Table): number {
   return nextIn(active, table.button, table.seats.length);
 }
 
-function checkDeck(deck: Deck): void {
+/**
+ * Check the caller's deck and return the engine's own copy of it: a plain array of new, frozen
+ * { rank, suit } objects. Each slot and each rank/suit is read exactly once, and no method of the
+ * caller's array is called, so an Array subclass, a getter or later changes to the caller's cards
+ * cannot change what is dealt. startHand deals only from this copy (CLB-43, invariant 8).
+ */
+function checkDeck(deck: Deck): Card[] {
   // The deck may come from outside TypeScript (null, undefined, non-cards), so check its shape before reading it.
   // A plain index loop, not every/map: those skip empty slots in a sparse array (CLB-40).
   const message = "A hand needs a fresh, complete 52-card deck";
-  if (!Array.isArray(deck) || deck.length !== 52) throw new TableError(message);
+  if (!Array.isArray(deck)) throw new TableError(message);
+  const length: unknown = deck.length;
+  if (length !== 52) throw new TableError(message);
+  const copy: Card[] = [];
   const seen = new Set<string>();
   for (let i = 0; i < 52; i++) {
     const card: unknown = deck[i];
-    if (!isValidCard(card)) throw new TableError(message);
-    seen.add(cardId(card));
+    if (typeof card !== "object" || card === null) throw new TableError(message);
+    // Read rank and suit once each into a new object, then check and keep only that object.
+    const { rank, suit } = card as { rank?: unknown; suit?: unknown };
+    const fresh: unknown = { rank, suit };
+    if (!isValidCard(fresh)) throw new TableError(message);
+    const own: Card = Object.freeze({ rank: fresh.rank, suit: fresh.suit });
+    copy.push(own);
+    seen.add(cardId(own));
   }
   if (seen.size !== 52) throw new TableError(message);
+  return copy;
 }
 
 /**
@@ -302,7 +318,8 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
   const handBlinds: Blinds = { small, big };
   // Tables can be built outside createTable, so the whole table is checked again, before dealing.
   assertValidTable(table);
-  checkDeck(deck);
+  // Deal only from our own checked copy, never from the caller's array or card objects (CLB-43).
+  const ownDeck = checkDeck(deck);
   const button = nextButton(table);
   const seatCount = table.seats.length;
   const active = activeSeats(table);
@@ -317,7 +334,7 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
     seat = nextIn(active, seat, seatCount);
     order.push(seat);
   }
-  let rest = deck;
+  let rest: Deck = ownDeck;
   const first = new Map<number, Card>();
   const second = new Map<number, Card>();
   for (const map of [first, second]) {
