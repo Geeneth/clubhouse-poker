@@ -515,3 +515,46 @@ describe("regression (CLB-50): nextHand reads each hand player once", () => {
     expect(chips(next.table)).toBe(300);
   });
 });
+
+describe("regression (CLB-51): a hand player's seat must be an integer index", () => {
+  type Player = HandState["players"][number];
+  const base: Table = { seats: [{ id: "a", stack: 100 }, { id: "b", stack: 100 }, { id: "c", stack: 100 }], button: null };
+  const done = () => play(base, 7, fold).result.hand;
+  const withSeat = (p: Player, seat: unknown): Player => ({ ...p, seat } as unknown as Player);
+
+  test("original repro A1: seats '0', '1', '2' with stacks 0 are rejected instead of being ignored", () => {
+    const h = done();
+    const players = h.players.map((p) => ({ ...withSeat(p, String(p.seat)), stack: 0, bet: 0, startingStack: 100 }));
+    expect(() => nextHand(base, { ...h, players })).toThrow(/^Invalid seat for /);
+    expect(() => nextHand(base, { ...h, players })).toThrow(TableError);
+  });
+
+  test("original repro E1: a at 0 and a at '0', with c missing, is rejected", () => {
+    const h = done();
+    const p = (id: string) => h.players.find((x) => x.id === id)!;
+    const players = [
+      { ...p("a"), seat: 0, stack: 110 },
+      { ...withSeat(p("a"), "0"), stack: 0 },
+      { ...p("b"), seat: 1, stack: 90 },
+    ];
+    expect(() => nextHand(base, { ...h, players })).toThrow(/^Invalid seat for /);
+    expect(() => nextHand(base, { ...h, players })).toThrow(TableError);
+  });
+
+  for (const bad of [1.5, -1, 3, NaN, Infinity, null, undefined, true, "1"] as unknown[]) {
+    test(`seat ${String(bad)} is rejected`, () => {
+      const h = done();
+      const players = h.players.map((p, i) => (i === 0 ? withSeat(p, bad) : p));
+      expect(() => nextHand(base, { ...h, players })).toThrow(/^Invalid seat for /);
+    expect(() => nextHand(base, { ...h, players })).toThrow(TableError);
+    });
+  }
+
+  test("a normal hand still works", () => {
+    const h = done();
+    const next = nextHand(base, h);
+    expect(total(next.table)).toBe(300);
+    expect(next.table.seats.map((s) => s!.id)).toEqual(["a", "b", "c"]);
+    expect(stacks(next.table)).toEqual(h.players.slice().sort((x, y) => x.seat - y.seat).map((p) => p.stack));
+  });
+});
