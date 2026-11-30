@@ -209,17 +209,18 @@ function checkStart(h: HandState, ctx: HandContext): void {
 /** Per-street bookkeeping: who has acted on the current street. */
 /**
  * Per-street bookkeeping kept by the harness, independently of the engine's own fields:
- * who has acted, the size of the last full raise, and who has acted since it (they may not
- * raise again unless a new full raise reopens the betting).
+ * who has acted, the size of the last full raise, and the bet level each player last acted at
+ * (they may not raise again until the bet has risen by at least a full raise since then, from
+ * one full raise or several short all-ins together, CLB-42).
  */
 interface StreetTrack {
   street: HandState["street"];
   acted: Set<string>;
   minRaise: number;
-  actedSinceFullRaise: Set<string>;
+  lastActedAt: Map<string, number>;
 }
 const newTrack = (h: HandState): StreetTrack =>
-  ({ street: h.street, acted: new Set(), minRaise: h.blinds.big, actedSinceFullRaise: new Set() });
+  ({ street: h.street, acted: new Set(), minRaise: h.blinds.big, lastActedAt: new Map() });
 
 /**
  * Invariants 1, 3, 4, 12 and 13 on any state during a hand. `before` is the state the last action
@@ -262,10 +263,8 @@ function checkHand(h: HandState, ctx: HandContext, before: HandState | null, act
       const size = bet - before.currentBet;
       if (to === from && size >= track.minRaise) {
         track.minRaise = size;
-        track.actedSinceFullRaise = new Set([actor]);
-      } else {
-        track.actedSinceFullRaise.add(actor);
       }
+      track.lastActedAt.set(actor, h.currentBet);
     }
     if (to > from) {
       // The old street closed: it must have been settled after this action.
@@ -310,10 +309,11 @@ function probeIllegal(h: HandState, track: StreetTrack): void {
   const max = me.bet + me.stack;
   const sizing = legal.find((a): a is Extract<LegalAction, { min: number }> => a.type === "bet" || a.type === "raise");
   const sizeType = h.currentBet === 0 ? "bet" : "raise";
-  const reopened = !track.actedSinceFullRaise.has(me.id);
+  const actedAt = track.lastActedAt.get(me.id);
+  const reopened = actedAt === undefined || h.currentBet - actedAt >= track.minRaise;
   const allIn = legal.find((a) => a.type === "allIn");
   if (!reopened) {
-    // A short all-in does not reopen the betting for players who already acted.
+    // Short all-ins adding up to less than a full raise do not reopen the betting for players who already acted.
     check(!sizing && (!allIn || max <= h.currentBet), 12, `${me.id} may raise although no full raise reopened the betting`);
   } else if (max >= h.currentBet + track.minRaise) {
     check(!!sizing, 12, `${me.id} faces a full raise and covers a min-raise but cannot raise`);
