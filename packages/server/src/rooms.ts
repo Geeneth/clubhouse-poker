@@ -1,7 +1,14 @@
 // Rooms and lobby: an in-memory room store. No sockets and no timers (CLB-55).
 // Game rules (player counts, valid stacks) stay in the engine; starting a game calls createTable.
 import { randomBytes, randomInt as cryptoRandomInt, randomUUID } from "node:crypto";
-import { createTable, MAX_STACK, type Action, type RandomInt as EngineRandomInt, type Table } from "@clubhouse/engine";
+import {
+  createTable,
+  MAX_STACK,
+  nextHand as engineNextHand,
+  type Action,
+  type RandomInt as EngineRandomInt,
+  type Table,
+} from "@clubhouse/engine";
 import { blindsForHand, dealHand, playAction, type LiveHand, type PlayOutcome } from "./play";
 
 /** Room codes use only these letters: no O, I or L, which are easily confused with 0, 1 and each other. */
@@ -50,16 +57,50 @@ export interface RoomPlayer {
   readonly token: string;
 }
 
+/** "lobby" before the game starts, "playing" while hands are dealt, "over" once the night has ended. */
+export type RoomPhase = "lobby" | "playing" | "over";
+
+/** One line of the final standings. */
+export interface Standing {
+  /** 1 for the winner, then 2, 3 and so on. Every player has a different place. */
+  readonly place: number;
+  readonly playerId: string;
+  readonly nickname: string;
+  /** Chips the player finished with (0 if they busted). */
+  readonly chips: number;
+}
+
+/** How the night ended: one player won every chip, or the host ended it. */
+export interface GameOver {
+  readonly reason: "winner" | "hostEnded";
+  /** The player holding every chip, when reason is "winner". Null when the host ended the night. */
+  readonly winner: string | null;
+  readonly standings: readonly Standing[];
+}
+
+/** What moving on to the next hand did. */
+export interface NextHandOutcome {
+  /** Ids of players who busted in the hand that just finished, in seat order. */
+  readonly knockedOut: readonly string[];
+  /** Set when that hand ended the game; then no new hand was dealt. */
+  readonly gameOver: GameOver | null;
+}
+
 export interface Room {
   readonly code: string;
-  readonly phase: "lobby" | "playing";
+  readonly phase: RoomPhase;
   readonly settings: RoomSettings;
   /** Players in join order. */
   readonly players: readonly RoomPlayer[];
-  /** The engine table the current hand was started from, set when the game starts. */
+  /**
+   * The engine table the current hand was started from, set when the game starts. Once the night is
+   * over it is the table the standings were taken from.
+   */
   readonly table: Table | null;
   /** The current (or just finished) hand, set when the game starts. Server-only: holds the deck. */
   readonly hand: LiveHand | null;
+  /** Set once the night is over (phase "over"). */
+  readonly gameOver: GameOver | null;
 }
 
 export type RoomErrorReason =
@@ -70,7 +111,8 @@ export type RoomErrorReason =
   | "ROOM_FULL"
   | "GAME_STARTED"
   | "INVALID_SETTINGS"
-  | "NO_GAME";
+  | "NO_GAME"
+  | "GAME_OVER";
 
 export class RoomError extends Error {
   readonly reason: RoomErrorReason;
@@ -110,13 +152,56 @@ const charLength = (s: string): number => [...s].length;
 const isWholeInRange = (n: unknown, min: number, max: number): n is number =>
   typeof n === "number" && Number.isInteger(n) && n >= min && n <= max;
 
+/** A player who lost all their chips, for ranking the final standings. */
+interface Bust {
+  readonly id: string;
+  /** Number of the hand they busted in. */
+  readonly handNumber: number;
+  /** Chips they started that hand with (breaks ties between players busted in the same hand). */
+  readonly startingStack: number;
+}
+
 interface MutableRoom {
   code: string;
-  phase: "lobby" | "playing";
+  phase: RoomPhase;
   settings: RoomSettings;
   players: RoomPlayer[];
   table: Table | null;
   hand: LiveHand | null;
+  gameOver: GameOver | null;
+  /** Players who busted, in the order they busted. */
+  busts: Bust[];
+}
+
+/**
+ * The final standings: most chips first. Players with the same chips (busted players, with 0) are
+ * ranked by when they busted, the most recent bust first; players who busted in the same hand by the
+ * chips they started it with, more first; anyone still level by seat order.
+ */
+export function finalStandings(room: Pick<Room, "players">, table: Table, busts: readonly Bust[]): Standing[] {
+  const bustRank = (id: string): number => {
+    const i = busts.findIndex((b) => b.id === id);
+    return i === -1 ? Number.POSITIVE_INFINITY : i;
+  };
+  const bustOf = (id: string): Bust | undefined => busts.find((b) => b.id === id);
+  const seated = table.seats.flatMap((s, seat) => (s ? [{ id: s.id, chips: s.stack, seat }] : []));
+  seated.sort((a, b) => {
+    if (a.chips !== b.chips) return b.chips - a.chips;
+    const ba = bustOf(a.id);
+    const bb = bustOf(b.id);
+    if (ba && bb) {
+      if (ba.handNumber !== bb.handNumber) return bb.handNumber - ba.handNumber;
+      if (ba.startingStack !== bb.startingStack) return bb.startingStack - ba.startingStack;
+      return bustRank(a.id) - bustRank(b.id);
+    }
+    return a.seat - b.seat;
+  });
+  return seated.map((p, i) => ({
+    place: i + 1,
+    playerId: p.id,
+    nickname: room.players.find((x) => x.id === p.id)?.nickname ?? "",
+    chips: p.chips,
+  }));
 }
 
 export class RoomStore {
@@ -137,7 +222,16 @@ export class RoomStore {
         code += ROOM_CODE_ALPHABET[this.randomInt(ROOM_CODE_ALPHABET.length)];
       }
       if (!this.rooms.has(code)) {
-        this.rooms.set(code, { code, phase: "lobby", settings: DEFAULT_SETTINGS, players: [], table: null, hand: null });
+        this.rooms.set(code, {
+          code,
+          phase: "lobby",
+          settings: DEFAULT_SETTINGS,
+          players: [],
+          table: null,
+          hand: null,
+          gameOver: null,
+          busts: [],
+        });
         return code;
       }
     }
@@ -155,6 +249,7 @@ export class RoomStore {
       players: room.players.map((p) => ({ ...p })),
       table: room.table,
       hand: room.hand,
+      gameOver: room.gameOver,
     };
   }
 
@@ -164,6 +259,7 @@ export class RoomStore {
    */
   joinRoom(code: unknown, nickname: unknown): JoinResult {
     const room = this.requireRoom(code);
+    if (room.phase === "over") throw new RoomError("GAME_OVER", "This night is over.");
     if (room.phase !== "lobby") throw new RoomError("GAME_STARTED", "This game has already started.");
     if (room.players.length >= MAX_ROOM_PLAYERS) {
       throw new RoomError("ROOM_FULL", `This room is full (${MAX_ROOM_PLAYERS} players).`);
@@ -193,6 +289,7 @@ export class RoomStore {
    */
   updateSettings(code: unknown, changes: unknown): RoomSettings {
     const room = this.requireRoom(code);
+    if (room.phase === "over") throw new RoomError("GAME_OVER", "This night is over.");
     if (room.phase !== "lobby") throw new RoomError("GAME_STARTED", "Settings can't change after the game starts.");
     if (typeof changes !== "object" || changes === null || Array.isArray(changes)) {
       throw new RoomError("INVALID_SETTINGS", "Settings must be an object.");
@@ -240,6 +337,7 @@ export class RoomStore {
    */
   startGame(code: unknown): Table {
     const room = this.requireRoom(code);
+    if (room.phase === "over") throw new RoomError("GAME_OVER", "This night is over.");
     if (room.phase !== "lobby") throw new RoomError("GAME_STARTED", "This game has already started.");
     const table = createTable(room.players.map((p) => ({ id: p.id, stack: room.settings.startingStack })));
     const hand = dealHand(table, blindsForHand(room.settings.startingStack), this.shuffleRandomInt, 1);
@@ -264,10 +362,81 @@ export class RoomStore {
    */
   act(code: unknown, playerId: string, action: Action): PlayOutcome {
     const room = this.requireRoom(code);
+    if (room.phase === "over") throw new RoomError("GAME_OVER", "This night is over.");
     if (room.phase !== "playing" || room.hand === null) throw new RoomError("NO_GAME", "The game hasn't started yet.");
     const outcome = playAction(room.hand, playerId, action);
     if (outcome.ok) room.hand = outcome.live;
     return outcome;
+  }
+
+  /**
+   * Move on from a finished hand: the engine's nextHand turns it into the next table (it decides who
+   * busted and whether the game is over). If the game is over, the night ends with final standings and
+   * no hand is dealt; otherwise the next hand is dealt from a fresh deck (startHand moves the button on
+   * and skips busted players). Throws if the current hand is still being played.
+   */
+  nextHand(code: unknown): NextHandOutcome {
+    const room = this.requireRoom(code);
+    if (room.phase === "over") throw new RoomError("GAME_OVER", "This night is over.");
+    if (room.phase !== "playing" || room.hand === null || room.table === null) {
+      throw new RoomError("NO_GAME", "The game hasn't started yet.");
+    }
+    if (room.hand.result === null) throw new Error("The current hand is still being played.");
+    const number = room.hand.number;
+    const outcome = this.settle(room);
+    if (outcome.gameOver) return outcome;
+    room.hand = dealHand(room.table!, blindsForHand(room.settings.startingStack), this.shuffleRandomInt, number + 1);
+    return outcome;
+  }
+
+  /**
+   * The host ends the night: the room is over and no more hands start. Standings use the chips
+   * everyone has: after a finished hand, its payouts count; a hand still being played is called off
+   * and everyone keeps the chips they started it with. In the lobby, everyone is ranked at the
+   * starting stack in join order. Checking that the caller is the host is the connection layer's job.
+   */
+  endNight(code: unknown): GameOver {
+    const room = this.requireRoom(code);
+    if (room.phase === "over") throw new RoomError("GAME_OVER", "This night is over.");
+    if (room.phase === "lobby" || room.table === null || room.hand === null) {
+      const table: Table = {
+        seats: room.players.map((p) => ({ id: p.id, stack: room.settings.startingStack })),
+        button: null,
+      };
+      this.finish(room, { reason: "hostEnded", winner: null }, table);
+      return room.gameOver!;
+    }
+    if (room.hand.result !== null) {
+      const outcome = this.settle(room);
+      if (outcome.gameOver) return outcome.gameOver;
+    }
+    this.finish(room, { reason: "hostEnded", winner: null });
+    return room.gameOver!;
+  }
+
+  /**
+   * Apply the room's finished hand to its table with the engine's nextHand, record who busted, and
+   * end the night if the game is over. Does not deal. The one place the game-over decision is made
+   * (CLB-62 will change it so the game ends only when no busted player can still rebuy).
+   */
+  private settle(room: MutableRoom): NextHandOutcome {
+    const live = room.hand!;
+    const next = engineNextHand(room.table!, live.hand);
+    for (const id of next.knockedOut) {
+      const p = live.hand.players.find((x) => x.id === id)!;
+      room.busts.push({ id, handNumber: live.number, startingStack: p.startingStack });
+    }
+    room.table = next.table;
+    if (next.gameOver) {
+      this.finish(room, { reason: "winner", winner: next.gameOver.winner });
+      return { knockedOut: next.knockedOut, gameOver: room.gameOver };
+    }
+    return { knockedOut: next.knockedOut, gameOver: null };
+  }
+
+  private finish(room: MutableRoom, how: Pick<GameOver, "reason" | "winner">, table: Table = room.table!): void {
+    room.phase = "over";
+    room.gameOver = { ...how, standings: finalStandings(room, table, room.busts) };
   }
 
   private requireRoom(code: unknown): MutableRoom {
