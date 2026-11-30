@@ -262,6 +262,7 @@ function checkDeck(deck: Deck): void {
  * Start a hand: move the button, post blinds, deal two hole cards to each active player.
  * The table is checked first with assertValidTable: at most 8 seats, 2 to 8 seated players,
  * valid unique ids, and stacks that are whole numbers from 0 (busted) to MAX_TABLE_CHIPS.
+ * Blinds must be whole numbers with 1 <= small <= big <= MAX_TABLE_CHIPS.
  * The (already shuffled) deck is passed in, so this stays pure.
  * Heads-up, the dealer posts the small blind and acts first preflop.
  * No burn cards are used.
@@ -276,6 +277,11 @@ export function startHand(table: Table, deck: Deck, blinds: Blinds): HandState {
   const big: unknown = blinds.big;
   if (!isChips(small) || !isChips(big) || small < 1 || big < small) {
     throw new TableError("Blinds must be positive integers with big >= small");
+  }
+  // Cap blinds like stacks, so currentBet + minRaise stays inside exact integer range (CLB-41).
+  // small <= big, so capping big caps both.
+  if (big > MAX_TABLE_CHIPS) {
+    throw new TableError(`The big blind must be at most ${fmt(MAX_TABLE_CHIPS)} chips`);
   }
   const handBlinds: Blinds = { small, big };
   // Tables can be built outside createTable, so the whole table is checked again, before dealing.
