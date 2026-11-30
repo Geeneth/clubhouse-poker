@@ -14,9 +14,21 @@ const act = (live: LiveHand, action: Parameters<typeof playAction>[2]): LiveHand
 };
 
 describe("blindsForHand", () => {
-  test("uses the engine's first blind level", () => {
-    expect(blindsForHand(1000)).toEqual({ small: 5, big: 10 });
-    expect(blindsForHand(100)).toEqual({ small: 1, big: 2 });
+  const MIN = 60_000;
+  test("uses the engine's blind schedule for the time since the game started", () => {
+    expect(blindsForHand(1000, "normal", 0, null)).toEqual({ level: 1, small: 5, big: 10, nextLevelAtMs: 15 * MIN });
+    expect(blindsForHand(100, "fast", 0, null)).toEqual({ level: 1, small: 1, big: 2, nextLevelAtMs: 10 * MIN });
+    expect(blindsForHand(1000, "normal", 31 * MIN, null)).toMatchObject({ level: 3, small: 20, big: 40 });
+    expect(blindsForHand(1000, "slow", 31 * MIN, null)).toMatchObject({ level: 2, small: 10, big: 20 });
+  });
+
+  test("never goes down, even if the clock goes backwards", () => {
+    const later = blindsForHand(1000, "fast", 25 * MIN, null);
+    expect(later.level).toBe(3);
+    expect(blindsForHand(1000, "fast", 5 * MIN, later)).toBe(later);
+    expect(blindsForHand(1000, "fast", -5 * MIN, later)).toBe(later);
+    expect(blindsForHand(1000, "fast", -5 * MIN, null)).toMatchObject({ level: 1 });
+    expect(blindsForHand(1000, "fast", 30 * MIN, later)).toMatchObject({ level: 4, big: 80 });
   });
 });
 

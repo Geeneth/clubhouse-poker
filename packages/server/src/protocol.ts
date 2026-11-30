@@ -209,7 +209,16 @@ export interface TableView {
   readonly pot: number;
   /** The highest bet on this street. */
   readonly currentBet: number;
+  /** This hand's blinds. They stay the same for the whole hand. */
   readonly blinds: { readonly small: number; readonly big: number };
+  /** This hand's blind level: 1 for the first level, then counting up (CLB-61). */
+  readonly blindLevel: number;
+  /**
+   * When the next blind level starts, in epoch milliseconds (server clock), or null once blinds have
+   * stopped rising. A level that starts during a hand applies from the next hand, so during that hand
+   * this time can already be in the past.
+   */
+  readonly nextBlindLevelAt: number | null;
   /** Player id of the dealer button, the small blind and the big blind. */
   readonly button: string;
   readonly smallBlind: string;

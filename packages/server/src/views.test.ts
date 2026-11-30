@@ -56,6 +56,8 @@ describe("tableView", () => {
       pot: 0,
       currentBet: 10,
       blinds: { small: 5, big: 10 },
+      blindLevel: 1,
+      nextBlindLevelAt: NOW + 15 * 60_000,
       button: idAt(h.button),
       smallBlind: idAt(h.smallBlindSeat),
       bigBlind: idAt(h.bigBlindSeat),
