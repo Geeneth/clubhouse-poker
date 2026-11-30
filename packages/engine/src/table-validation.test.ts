@@ -594,3 +594,45 @@ describe("regression (CLB-44): nextHand reads each seat once and uses only what 
     expect(next.players.reduce((s, p) => s + p.stack, 0)).toBe(200);
   });
 });
+
+describe("regression (CLB-45): a sparse seats array (an empty slot) is rejected like undefined", () => {
+  const a = { id: "a", stack: 100 };
+  const b = { id: "b", stack: 100 };
+  // eslint-disable-next-line no-sparse-arrays
+  const sparse = (): unknown[] => [a, , b];
+
+  test("the slot really is empty, not undefined", () => {
+    expect(1 in sparse()).toBe(false);
+  });
+
+  test("assertValidTable throws TableError 'Every seat must be a player or null' for a hole", () => {
+    expect(() => assertValidTable(literal(sparse()))).toThrow(TableError);
+    expect(() => assertValidTable(literal(sparse()))).toThrow("Every seat must be a player or null");
+  });
+
+  test("a hole made with delete is rejected too", () => {
+    const s: unknown[] = [a, null, b];
+    delete s[1];
+    expect(() => assertValidTable(literal(s))).toThrow("Every seat must be a player or null");
+  });
+
+  test("a hole gives the 'player or null' error, not a player-count error", () => {
+    // Only one real player: the hole must still be reported as a bad seat.
+    // eslint-disable-next-line no-sparse-arrays
+    expect(() => assertValidTable(literal([a, , null]))).toThrow("Every seat must be a player or null");
+  });
+
+  test("original repro: startHand with a sparse seats array throws TableError and deals nothing", () => {
+    const run = () => startHand(literal(sparse()), shuffle(createDeck(), seededRandomInt(1)), { small: 5, big: 10 });
+    expect(run).toThrow(TableError);
+    expect(run).toThrow("Every seat must be a player or null");
+  });
+
+  test("the same slot set to undefined is still rejected the same way", () => {
+    expect(() => assertValidTable(literal([a, undefined, b]))).toThrow("Every seat must be a player or null");
+  });
+
+  test("null in that slot is still accepted", () => {
+    expect(() => assertValidTable(literal([a, null, b]))).not.toThrow();
+  });
+});
