@@ -636,3 +636,66 @@ describe("regression (CLB-45): a sparse seats array (an empty slot) is rejected 
     expect(() => assertValidTable(literal([a, null, b]))).not.toThrow();
   });
 });
+
+describe("regression (CLB-48): each seat is read once, then only the validated copy is used", () => {
+  /** A seat whose `key` answers `first` on the first read and `later` on every read after that. */
+  const flipping = (key: "id" | "stack", first: unknown, later: unknown, other: unknown): Seat => {
+    let n = 0;
+    const value = () => (n++ === 0 ? first : later);
+    return (key === "stack"
+      ? { id: other, get stack() { return value(); } }
+      : { get id() { return value(); }, stack: other }) as unknown as Seat;
+  };
+  /** The same, but through a Proxy over a plain object. */
+  const flippingProxy = (key: "id" | "stack", first: unknown, later: unknown, other: unknown): Seat => {
+    let n = 0;
+    const target = key === "stack" ? { id: other, stack: first } : { id: first, stack: other };
+    return new Proxy(target, {
+      get: (t, k) => (k === key ? (n++ === 0 ? first : later) : Reflect.get(t, k)),
+    }) as unknown as Seat;
+  };
+  const b = { id: "b", stack: 100 };
+
+  test("original repro: a stack getter answering 100 then -50 gives a table of 100, which assertValidTable accepts", () => {
+    const t = createTable([flipping("stack", 100, -50, "a"), b]);
+    expect(t.seats).toEqual([{ id: "a", stack: 100 }, { id: "b", stack: 100 }]);
+    expect(Object.getPrototypeOf(t.seats[0])).toBe(Object.prototype);
+    expect(() => assertValidTable(t)).not.toThrow();
+    expect(() => startHand(t, createDeck(), blinds)).not.toThrow();
+  });
+
+  for (const make of [flipping, flippingProxy]) {
+    const how = make === flipping ? "getter" : "Proxy";
+    for (const later of [-50, 1.5, 1e300, "lots"]) {
+      test(`createTable with a stack ${how} answering 100 then ${String(later)} returns stack 100 and a valid table`, () => {
+        const t = createTable([make("stack", 100, later, "a"), b]);
+        expect(t.seats).toEqual([{ id: "a", stack: 100 }, { id: "b", stack: 100 }]);
+        expect(() => assertValidTable(t)).not.toThrow();
+      });
+      test(`createTable with a stack ${how} answering ${String(later)} first throws InvalidStackError`, () => {
+        expect(() => createTable([make("stack", later, 100, "a"), b])).toThrow(InvalidStackError);
+      });
+    }
+
+    test(`createTable with an id ${how} answering "x" then "b" returns ids x and b, not two b's`, () => {
+      const t = createTable([make("id", "x", "b", 100), b]);
+      expect(t.seats).toEqual([{ id: "x", stack: 100 }, { id: "b", stack: 100 }]);
+      expect(() => assertValidTable(t)).not.toThrow();
+    });
+
+    test(`createTable with an id ${how} answering "b" first throws DuplicatePlayerIdError`, () => {
+      expect(() => createTable([make("id", "b", "x", 100), b])).toThrow(DuplicatePlayerIdError);
+    });
+
+    test(`assertValidTable judges the first read of a stack ${how}`, () => {
+      expect(() => assertValidTable(literal([make("stack", 100, -50, "a"), b]))).not.toThrow();
+      expect(() => assertValidTable(literal([make("stack", -50, 100, "a"), b]))).toThrow(InvalidStackError);
+    });
+  }
+
+  test("createTable now rejects a hole in a sparse seats array (it used to keep the hole)", () => {
+    // eslint-disable-next-line no-sparse-arrays
+    const sparse = [{ id: "a", stack: 100 }, , { id: "b", stack: 100 }] as unknown as Seat[];
+    expect(() => createTable(sparse)).toThrow("Every seat must be a player or null");
+  });
+});

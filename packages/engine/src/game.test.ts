@@ -336,3 +336,92 @@ describe("seats whose id and stack are not own properties (CLB-47)", () => {
     expect(next.table.seats[1]).toEqual({ id: "c", stack: next.table.seats[1]!.stack });
   });
 });
+
+describe("regression (CLB-48): getter and Proxy seats are read once per call", () => {
+  /** Fold everyone to the last player and pay the hand out. */
+  const foldAll = (h: HandState): HandState => {
+    while (h.stage === "betting" && h.toAct !== null) {
+      const p = h.players.find((x) => x.seat === h.toAct)!;
+      const r = applyAction(h, p.id, { type: "fold" });
+      if (!r.ok) throw new Error(r.reason);
+      h = r.hand;
+    }
+    return settleShowdown(h).hand;
+  };
+  const deck = () => shuffle(createDeck(), seededRandomInt(7));
+  const chips = (t: Table) => t.seats.reduce((sum, s) => sum + (s?.stack ?? 0), 0);
+
+  // The original repro used 3; every count is checked so no number of reads can create chips.
+  for (const n of [0, 1, 2, 3, 4, 5, 6]) {
+    test(`original repro: a busted seat whose stack reads 0 ${n} times inside nextHand, then 500, stays busted and creates no chips`, () => {
+      let armed = false;
+      let reads = 0;
+      const z = { id: "z", get stack() { if (!armed) return 0; return reads++ < n ? 0 : 500; } } as Seat;
+      const table: Table = { seats: [{ id: "a", stack: 100 }, z, { id: "b", stack: 100 }], button: null };
+      const settled = foldAll(startHand(table, deck(), blinds));
+      armed = true;
+      if (n === 0) {
+        // The very first read already says 500, so the table no longer matches the hand: rejected, no chips made.
+        expect(() => nextHand(table, settled)).toThrow(TableError);
+        return;
+      }
+      const next = nextHand(table, settled);
+      expect(chips(next.table)).toBe(200);
+      expect(next.table.seats[1]).toEqual({ id: "z", stack: 0 });
+      expect(next.busted).toContain("z");
+      expect(() => assertValidTable(next.table)).not.toThrow();
+      const h2 = startHand(next.table, deck(), blinds);
+      expect(h2.players.map((p) => p.id)).not.toContain("z");
+    });
+  }
+
+  test("startHand deals from the first read of a stack getter", () => {
+    let reads = 0;
+    const a = { id: "a", get stack() { return reads++ === 0 ? 100 : 5000; } } as Seat;
+    const h = startHand({ seats: [a, { id: "b", stack: 100 }], button: null }, deck(), blinds);
+    expect(h.players.map((p) => p.startingStack)).toEqual([100, 100]);
+    expect(h.players.reduce((sum, p) => sum + p.stack + p.bet, 0)).toBe(200);
+  });
+
+  test("startHand deals from the first read of a Proxy seat whose stack turns into 0", () => {
+    let reads = 0;
+    const a = new Proxy({ id: "a", stack: 100 }, {
+      get: (t, k) => (k === "stack" ? (reads++ === 0 ? 100 : 0) : Reflect.get(t, k)),
+    });
+    const h = startHand({ seats: [a, { id: "b", stack: 100 }, { id: "c", stack: 100 }], button: null }, deck(), blinds);
+    expect(h.players.map((p) => [p.id, p.startingStack])).toEqual([["a", 100], ["b", 100], ["c", 100]]);
+  });
+
+  /** Seats and a table that count every read of seats, button, id and stack. */
+  function counted() {
+    const reads: Record<string, number> = {};
+    const count = (k: string) => (reads[k] = (reads[k] ?? 0) + 1);
+    const seat = (id: string, stack: number): Seat =>
+      new Proxy({ id, stack }, { get: (t, k) => (typeof k === "string" && count(`${id}.${k}`), Reflect.get(t, k)) });
+    const seats = [seat("a", 100), null, seat("b", 100), seat("c", 100)];
+    const table = (button: number | null): Table =>
+      new Proxy({ seats, button }, { get: (t, k) => (typeof k === "string" && count(`table.${k}`), Reflect.get(t, k)) });
+    return { reads, seats, table, reset: () => { for (const k of Object.keys(reads)) delete reads[k]; } };
+  }
+  const once = { "a.id": 1, "a.stack": 1, "b.id": 1, "b.stack": 1, "c.id": 1, "c.stack": 1 };
+
+  test("createTable reads each seat's id and stack exactly once", () => {
+    const c = counted();
+    createTable(c.seats);
+    expect(c.reads).toEqual(once);
+  });
+
+  test("startHand reads the table's seats and button, and each seat's id and stack, exactly once", () => {
+    const c = counted();
+    startHand(c.table(null), deck(), blinds);
+    expect(c.reads).toEqual({ ...once, "table.seats": 1, "table.button": 1 });
+  });
+
+  test("nextHand reads the table's seats and button, and each seat's id and stack, exactly once", () => {
+    const c = counted();
+    const settled = foldAll(startHand(c.table(null), deck(), blinds));
+    c.reset();
+    nextHand(c.table(null), settled);
+    expect(c.reads).toEqual({ ...once, "table.seats": 1, "table.button": 1 });
+  });
+});

@@ -258,8 +258,14 @@ const isChips = (n: unknown): n is number => typeof n === "number" && Number.isI
  * MAX_PLAYER_ID_LENGTH characters, otherwise InvalidPlayerIdError / DuplicatePlayerIdError) and stacks that are whole numbers
  * from 1 to MAX_STACK (otherwise InvalidStackError). Stacks reach 0 only through play (busting).
  */
-export function createTable(seats: readonly (Seat | null)[]): Table {
-  if (seats.length > MAX_PLAYERS) throw new TableError(`A table has at most ${MAX_PLAYERS} seats`);
+export function createTable(input: readonly (Seat | null)[]): Table {
+  // Read each seat once into our own copy and check and return only that copy (CLB-48).
+  const { seats } = snapshotTable({ seats: input, button: null } as Table);
+  for (let i = 0; i < seats.length; i++) {
+    const s: unknown = seats[i];
+    // A hole in a sparse array reads as undefined and is rejected like undefined (CLB-45).
+    if (s !== null && typeof s !== "object") throw new TableError("Every seat must be a player or null");
+  }
   const seated = seats.filter((s): s is Seat => s !== null);
   if (seated.length < MIN_PLAYERS || seated.length > MAX_PLAYERS) {
     throw new TableError(`A table needs ${MIN_PLAYERS} to ${MAX_PLAYERS} players, got ${seated.length}`);
@@ -268,8 +274,8 @@ export function createTable(seats: readonly (Seat | null)[]): Table {
   for (const s of seated) {
     if (!isValidStack(s.stack)) throw new InvalidStackError(s.id, s.stack);
   }
-  // Copy id and stack explicitly: a spread drops fields that come from a prototype or getter (CLB-47).
-  return { seats: seats.map((s) => (s ? { id: s.id, stack: s.stack } : null)), button: null };
+  // snapshotTable already copied each seat as { id, stack }, so prototype fields survive (CLB-47).
+  return { seats, button: null };
 }
 
 /** Seats that can be dealt in: occupied and not busted. */
