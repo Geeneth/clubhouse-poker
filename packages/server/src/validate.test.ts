@@ -5,6 +5,7 @@ describe("parseClientMessage", () => {
   test("accepts each client message and keeps only known fields", () => {
     expect(parseClientMessage('{"type":"createRoom","isHost":true}')).toEqual({ ok: true, message: { type: "createRoom" } });
     expect(parseClientMessage('{"type":"startGame","roomCode":"ABCD"}')).toEqual({ ok: true, message: { type: "startGame" } });
+    expect(parseClientMessage('{"type":"endNight","roomCode":"ABCD"}')).toEqual({ ok: true, message: { type: "endNight" } });
     expect(parseClientMessage('{"type":"joinRoom","roomCode":"abcd","nickname":"Ada","extra":1}')).toEqual({
       ok: true,
       message: { type: "joinRoom", roomCode: "abcd", nickname: "Ada" },

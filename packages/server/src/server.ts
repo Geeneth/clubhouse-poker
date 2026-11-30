@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { TableError } from "@clubhouse/engine";
-import { RoomError, RoomStore, type Room, type RoomErrorReason, type RoomSettings } from "./rooms";
+import { RoomError, RoomStore, type GameOver, type Room, type RoomErrorReason, type RoomSettings } from "./rooms";
 import {
   HEALTH_PATH,
   WS_PATH,
@@ -22,6 +22,8 @@ import { handResultView, playerView, tableView } from "./views";
 export const DEFAULT_PORT = 3000;
 /** Largest incoming WebSocket frame, in bytes. Lobby messages are tiny; bigger frames close the socket. */
 export const MAX_MESSAGE_BYTES = 16 * 1024;
+/** How long after a hand ends the next one starts (or the game-over message is sent), in ms. */
+export const NEXT_HAND_DELAY_MS = 4000;
 
 // Compile-time checks that the protocol's types match the room store's.
 const _settingsMatch: LobbySettings = {} as RoomSettings;
@@ -48,6 +50,8 @@ export interface StartServerOptions {
   readonly host?: string;
   /** The room store to use. Defaults to a fresh one. */
   readonly store?: RoomStore;
+  /** Milliseconds between a hand ending and the next one starting. Defaults to NEXT_HAND_DELAY_MS; tests pass a short one. */
+  readonly nextHandDelayMs?: number;
 }
 
 export interface RunningServer {
@@ -82,7 +86,16 @@ export function lobbyView(room: Room): Lobby {
 
 export function startServer(options: StartServerOptions = {}): Promise<RunningServer> {
   const store = options.store ?? new RoomStore();
+  const nextHandDelayMs = options.nextHandDelayMs ?? NEXT_HAND_DELAY_MS;
   const connections = new Map<WebSocket, Connection>();
+  /** The pending next-hand timer of each room, by room code. At most one per room. */
+  const nextHandTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const clearNextHand = (roomCode: string): void => {
+    const timer = nextHandTimers.get(roomCode);
+    if (timer !== undefined) clearTimeout(timer);
+    nextHandTimers.delete(roomCode);
+  };
 
   const send = (ws: WebSocket, message: ServerMessage): void => {
     if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
@@ -120,8 +133,38 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     if (result) {
       const message: ServerMessage = { type: "handResult", result };
       for (const [ws, conn] of connections) if (conn.roomCode === room.code) send(ws, message);
+      scheduleNextHand(room.code);
     }
   };
+
+  /** Tell everyone in the room the night is over, with the final standings. */
+  const broadcastGameOver = (roomCode: string, over: GameOver): void => {
+    broadcastLobby(roomCode);
+    const message: ServerMessage = {
+      type: "gameOver",
+      reason: over.reason,
+      winner: over.winner,
+      standings: over.standings.map((s) => ({ place: s.place, playerId: s.playerId, nickname: s.nickname, chips: s.chips })),
+    };
+    for (const [ws, conn] of connections) if (conn.roomCode === roomCode) send(ws, message);
+  };
+
+  /** After a hand ends, wait nextHandDelayMs, then deal the next hand or, if the game is over, end the night. */
+  function scheduleNextHand(roomCode: string): void {
+    clearNextHand(roomCode);
+    const timer = setTimeout(() => {
+      nextHandTimers.delete(roomCode);
+      try {
+        const outcome = store.nextHand(roomCode);
+        if (outcome.gameOver) return broadcastGameOver(roomCode, outcome.gameOver);
+        // The new hand may already be over (everyone all-in from the blinds); then send its result too.
+        broadcastHand(roomCode, store.getRoom(roomCode)?.hand?.result != null);
+      } catch (e) {
+        console.error("Unexpected error starting the next hand:", e);
+      }
+    }, nextHandDelayMs);
+    nextHandTimers.set(roomCode, timer);
+  }
 
   const handle = (ws: WebSocket, conn: Connection, message: ClientMessage): void => {
     switch (message.type) {
@@ -179,6 +222,14 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         if (!outcome.ok) return sendError(ws, "ACTION_REJECTED", outcome.reason, message.type);
         return broadcastHand(conn.roomCode, outcome.live.result !== null);
       }
+      case "endNight": {
+        if (conn.role !== "host" || conn.roomCode === null) {
+          return sendError(ws, "NOT_HOST", "Only the host can end the night.", message.type);
+        }
+        const over = store.endNight(conn.roomCode);
+        clearNextHand(conn.roomCode);
+        return broadcastGameOver(conn.roomCode, over);
+      }
     }
   };
 
@@ -227,6 +278,8 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         port,
         close: () =>
           new Promise<void>((done, fail) => {
+            for (const timer of nextHandTimers.values()) clearTimeout(timer);
+            nextHandTimers.clear();
             for (const ws of wss.clients) ws.terminate();
             connections.clear();
             wss.close();
