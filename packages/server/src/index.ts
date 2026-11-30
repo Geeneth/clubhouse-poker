@@ -2,3 +2,4 @@
 import { ENGINE_NAME } from "@clubhouse/engine";
 
 export const SERVER_NAME = `clubhouse-server (${ENGINE_NAME})`;
+export * from "./rooms";

@@ -1,0 +1,299 @@
+import { describe, expect, test } from "vitest";
+import { MAX_PLAYER_ID_LENGTH, TableError } from "@clubhouse/engine";
+import {
+  DEFAULT_SETTINGS,
+  MAX_ROOM_CODE_ATTEMPTS,
+  MAX_STARTING_STACK,
+  ROOM_CODE_ALPHABET,
+  RoomError,
+  RoomStore,
+  type RandomInt,
+} from "./rooms";
+
+const expectRoomError = (fn: () => unknown, reason: string) => {
+  let caught: unknown;
+  try {
+    fn();
+  } catch (e) {
+    caught = e;
+  }
+  expect(caught).toBeInstanceOf(RoomError);
+  expect((caught as RoomError).reason).toBe(reason);
+  expect((caught as RoomError).message.length).toBeGreaterThan(0);
+};
+
+/** A RandomInt that returns the given values in order. */
+const sequence = (values: number[]): RandomInt => {
+  let i = 0;
+  return () => values[i++ % values.length]!;
+};
+
+const roomWith = (n: number) => {
+  const store = new RoomStore();
+  const code = store.createRoom();
+  for (let i = 0; i < n; i++) store.joinRoom(code, `Player ${i + 1}`);
+  return { store, code };
+};
+
+describe("creating a room", () => {
+  test("returns a 4-letter uppercase code without easily confused letters", () => {
+    const store = new RoomStore();
+    for (let i = 0; i < 200; i++) {
+      const code = store.createRoom();
+      expect(code).toMatch(/^[A-Z]{4}$/);
+      expect(code).not.toMatch(/[OIL0-9]/);
+      for (const ch of code) expect(ROOM_CODE_ALPHABET).toContain(ch);
+    }
+  });
+
+  test("the alphabet leaves out O, I and L", () => {
+    for (const ch of "OIL") expect(ROOM_CODE_ALPHABET).not.toContain(ch);
+  });
+
+  test("codes are unique", () => {
+    const store = new RoomStore();
+    const codes = new Set<string>();
+    for (let i = 0; i < 500; i++) codes.add(store.createRoom());
+    expect(codes.size).toBe(500);
+  });
+
+  test("retries when a new code collides with an existing room", () => {
+    // First room AAAA, then the generator offers AAAA again before BBBB.
+    const store = new RoomStore({ randomInt: sequence([0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1]) });
+    expect(store.createRoom()).toBe("AAAA");
+    expect(store.createRoom()).toBe("BBBB");
+  });
+
+  test("gives up with a clear error if no free code is found", () => {
+    const store = new RoomStore({ randomInt: () => 0 });
+    store.createRoom();
+    expectRoomError(() => store.createRoom(), "ROOM_CODES_EXHAUSTED");
+    expect(MAX_ROOM_CODE_ATTEMPTS).toBeGreaterThan(1);
+  });
+
+  test("a new room is in the lobby with default settings and no players", () => {
+    const store = new RoomStore();
+    const room = store.getRoom(store.createRoom())!;
+    expect(room.phase).toBe("lobby");
+    expect(room.players).toEqual([]);
+    expect(room.table).toBeNull();
+    expect(room.settings).toEqual(DEFAULT_SETTINGS);
+    expect(room.settings.turnTimerSeconds).toBe(30);
+    expect(room.settings.blindSpeed).toBe("normal");
+  });
+
+  test("the host does not take a seat by creating a room", () => {
+    const { store, code } = roomWith(0);
+    expect(store.getRoom(code)!.players).toHaveLength(0);
+  });
+});
+
+describe("joining", () => {
+  test("joins by room code with a trimmed nickname", () => {
+    const { store, code } = roomWith(0);
+    const res = store.joinRoom(code, "  Ada  ");
+    expect(res.nickname).toBe("Ada");
+    expect(store.getRoom(code)!.players.map((p) => p.nickname)).toEqual(["Ada"]);
+  });
+
+  test("the room code is matched ignoring case and surrounding spaces", () => {
+    const { store, code } = roomWith(0);
+    store.joinRoom(` ${code.toLowerCase()} `, "Ada");
+    expect(store.getRoom(code)!.players).toHaveLength(1);
+  });
+
+  test("an unknown room code is rejected", () => {
+    const store = new RoomStore();
+    expectRoomError(() => store.joinRoom("ZZZZ", "Ada"), "ROOM_NOT_FOUND");
+    expectRoomError(() => store.joinRoom(42, "Ada"), "ROOM_NOT_FOUND");
+  });
+
+  test("nicknames of 1 and 20 characters are accepted", () => {
+    const { store, code } = roomWith(0);
+    expect(store.joinRoom(code, "A").nickname).toBe("A");
+    expect(store.joinRoom(code, "B".repeat(20)).nickname).toBe("B".repeat(20));
+    // Length is checked after trimming.
+    expect(store.joinRoom(code, `   ${"C".repeat(20)}   `).nickname).toBe("C".repeat(20));
+  });
+
+  test("an emoji counts as one character", () => {
+    const { store, code } = roomWith(0);
+    expect(store.joinRoom(code, "🃏".repeat(20)).nickname).toBe("🃏".repeat(20));
+  });
+
+  test("empty, blank, too long and non-string nicknames are rejected", () => {
+    const { store, code } = roomWith(0);
+    expectRoomError(() => store.joinRoom(code, ""), "INVALID_NICKNAME");
+    expectRoomError(() => store.joinRoom(code, "    "), "INVALID_NICKNAME");
+    expectRoomError(() => store.joinRoom(code, "D".repeat(21)), "INVALID_NICKNAME");
+    expectRoomError(() => store.joinRoom(code, undefined), "INVALID_NICKNAME");
+    expectRoomError(() => store.joinRoom(code, 7), "INVALID_NICKNAME");
+    expect(store.getRoom(code)!.players).toHaveLength(0);
+  });
+
+  test("a nickname already taken in the room, ignoring case, is rejected", () => {
+    const { store, code } = roomWith(0);
+    store.joinRoom(code, "Ada");
+    expectRoomError(() => store.joinRoom(code, "ada"), "NICKNAME_TAKEN");
+    expectRoomError(() => store.joinRoom(code, " ADA "), "NICKNAME_TAKEN");
+    expect(store.getRoom(code)!.players).toHaveLength(1);
+  });
+
+  test("the same nickname is fine in a different room", () => {
+    const store = new RoomStore();
+    const a = store.createRoom();
+    const b = store.createRoom();
+    store.joinRoom(a, "Ada");
+    expect(store.joinRoom(b, "Ada").nickname).toBe("Ada");
+  });
+
+  test("a room holds at most 8 players; a 9th join is rejected", () => {
+    const { store, code } = roomWith(8);
+    expectRoomError(() => store.joinRoom(code, "Ninth"), "ROOM_FULL");
+    expect(store.getRoom(code)!.players).toHaveLength(8);
+  });
+
+  test("joining returns a random, unguessable token separate from the player id", () => {
+    const { store, code } = roomWith(0);
+    const tokens = new Set<string>();
+    const ids = new Set<string>();
+    for (let i = 0; i < 8; i++) {
+      const res = store.joinRoom(code, `P${i}`);
+      // 32 random bytes, base64url: 43 characters, 256 bits.
+      expect(res.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      expect(res.token).not.toBe(res.playerId);
+      expect(res.token).not.toContain(res.playerId);
+      expect(res.playerId.length).toBeGreaterThan(0);
+      expect(res.playerId.length).toBeLessThanOrEqual(MAX_PLAYER_ID_LENGTH);
+      tokens.add(res.token);
+      ids.add(res.playerId);
+    }
+    expect(tokens.size).toBe(8);
+    expect(ids.size).toBe(8);
+    const room = store.getRoom(code)!;
+    expect(new Set(room.players.map((p) => p.token))).toEqual(tokens);
+  });
+});
+
+describe("settings", () => {
+  test("the host can change each setting in the lobby", () => {
+    const { store, code } = roomWith(0);
+    expect(store.updateSettings(code, { startingStack: 5000 })).toEqual({ ...DEFAULT_SETTINGS, startingStack: 5000 });
+    expect(store.updateSettings(code, { blindSpeed: "fast" }).blindSpeed).toBe("fast");
+    expect(store.updateSettings(code, { turnTimerSeconds: 45 }).turnTimerSeconds).toBe(45);
+    expect(store.getRoom(code)!.settings).toEqual({ startingStack: 5000, blindSpeed: "fast", turnTimerSeconds: 45 });
+  });
+
+  test("boundary values are accepted", () => {
+    const { store, code } = roomWith(0);
+    store.updateSettings(code, { startingStack: 100, turnTimerSeconds: 10, blindSpeed: "slow" });
+    store.updateSettings(code, { startingStack: MAX_STARTING_STACK, turnTimerSeconds: 120 });
+    expect(store.getRoom(code)!.settings).toEqual({
+      startingStack: MAX_STARTING_STACK,
+      blindSpeed: "slow",
+      turnTimerSeconds: 120,
+    });
+  });
+
+  test.each([
+    ["startingStack", 99],
+    ["startingStack", 0],
+    ["startingStack", -1000],
+    ["startingStack", 1000.5],
+    ["startingStack", MAX_STARTING_STACK + 1],
+    ["startingStack", Number.NaN],
+    ["startingStack", Number.POSITIVE_INFINITY],
+    ["startingStack", "1000"],
+    ["startingStack", null],
+    ["blindSpeed", "turbo"],
+    ["blindSpeed", "Normal"],
+    ["blindSpeed", 1],
+    ["turnTimerSeconds", 9],
+    ["turnTimerSeconds", 121],
+    ["turnTimerSeconds", 30.5],
+    ["turnTimerSeconds", "30"],
+    ["unknownSetting", 1],
+  ])("rejects %s = %s and changes nothing", (key, value) => {
+    const { store, code } = roomWith(0);
+    expectRoomError(() => store.updateSettings(code, { [key]: value }), "INVALID_SETTINGS");
+    expect(store.getRoom(code)!.settings).toEqual(DEFAULT_SETTINGS);
+  });
+
+  test("one invalid value in a batch changes nothing", () => {
+    const { store, code } = roomWith(0);
+    expectRoomError(() => store.updateSettings(code, { startingStack: 5000, turnTimerSeconds: 5 }), "INVALID_SETTINGS");
+    expect(store.getRoom(code)!.settings).toEqual(DEFAULT_SETTINGS);
+  });
+
+  test("settings that are not an object are rejected", () => {
+    const { store, code } = roomWith(0);
+    for (const bad of [null, undefined, 5, "fast", []]) {
+      expectRoomError(() => store.updateSettings(code, bad), "INVALID_SETTINGS");
+    }
+  });
+
+  test("changing a returned settings object does not change the room", () => {
+    const { store, code } = roomWith(0);
+    const s = store.getRoom(code)!.settings as { startingStack: number };
+    s.startingStack = 7;
+    expect(store.getRoom(code)!.settings).toEqual(DEFAULT_SETTINGS);
+  });
+});
+
+describe("starting the game", () => {
+  test("needs at least 2 players", () => {
+    for (const n of [0, 1]) {
+      const { store, code } = roomWith(n);
+      expect(() => store.startGame(code)).toThrow(TableError);
+      expect(store.getRoom(code)!.phase).toBe("lobby");
+      // Still in the lobby, so more players can join.
+      store.joinRoom(code, "Late");
+    }
+  });
+
+  test.each([2, 5, 8])("starts with %i players, each at the starting stack", (n) => {
+    const { store, code } = roomWith(n);
+    store.updateSettings(code, { startingStack: 2500 });
+    const table = store.startGame(code);
+    const room = store.getRoom(code)!;
+    expect(room.phase).toBe("playing");
+    expect(room.table).toEqual(table);
+    expect(table.button).toBeNull();
+    expect(table.seats).toEqual(room.players.map((p) => ({ id: p.id, stack: 2500 })));
+  });
+
+  test("the engine table uses player ids, never tokens", () => {
+    const { store, code } = roomWith(3);
+    const table = store.startGame(code);
+    const tokens = store.getRoom(code)!.players.map((p) => p.token);
+    for (const seat of table.seats) expect(tokens).not.toContain(seat!.id);
+    expect(JSON.stringify(table)).not.toMatch(new RegExp(tokens.map((t) => t.replace(/[-_]/g, "\\$&")).join("|")));
+  });
+
+  test("after starting, joins, setting changes and a second start are rejected", () => {
+    const { store, code } = roomWith(2);
+    store.startGame(code);
+    expectRoomError(() => store.joinRoom(code, "Late"), "GAME_STARTED");
+    expectRoomError(() => store.updateSettings(code, { turnTimerSeconds: 60 }), "GAME_STARTED");
+    expectRoomError(() => store.startGame(code), "GAME_STARTED");
+    const room = store.getRoom(code)!;
+    expect(room.players).toHaveLength(2);
+    expect(room.settings).toEqual(DEFAULT_SETTINGS);
+  });
+
+  test("starting an unknown room is rejected", () => {
+    expectRoomError(() => new RoomStore().startGame("ZZZZ"), "ROOM_NOT_FOUND");
+  });
+
+  test("rooms are independent", () => {
+    const store = new RoomStore();
+    const a = store.createRoom();
+    const b = store.createRoom();
+    store.joinRoom(a, "Ada");
+    store.joinRoom(a, "Bo");
+    store.startGame(a);
+    store.joinRoom(b, "Cy");
+    store.updateSettings(b, { blindSpeed: "slow" });
+    expect(store.getRoom(b)!.phase).toBe("lobby");
+  });
+});
