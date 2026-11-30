@@ -345,6 +345,14 @@ export class RoomStore {
     throw new RoomError("ROOM_CODES_EXHAUSTED", "Could not find a free room code. Try again.");
   }
 
+  /**
+   * Delete a room and everything in it (CLB-64). Afterwards its code and every token in it no longer
+   * work: joining gets ROOM_NOT_FOUND and reconnecting is refused. Returns false if there was no such room.
+   */
+  deleteRoom(code: string): boolean {
+    return this.rooms.delete(normalizeRoomCode(code));
+  }
+
   /** A read-only copy of a room, or undefined if there is no room with that code. Includes tokens: server use only. */
   getRoom(code: string): Room | undefined {
     const room = this.rooms.get(normalizeRoomCode(code));
@@ -713,7 +721,7 @@ export class RoomStore {
 
   private requireRoom(code: unknown): MutableRoom {
     const room = typeof code === "string" ? this.rooms.get(normalizeRoomCode(code)) : undefined;
-    if (!room) throw new RoomError("ROOM_NOT_FOUND", "No room with that code.");
+    if (!room) throw new RoomError("ROOM_NOT_FOUND", "Room not found. Check the code and try again.");
     return room;
   }
 }
