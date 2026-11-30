@@ -110,12 +110,17 @@ export function assertValidTable(table: Table): void {
   if (table.seats.length > MAX_PLAYERS) {
     throw new TableError(`A table has at most ${MAX_PLAYERS} seats, got ${table.seats.length}`);
   }
-  const seated = table.seats.filter((s): s is Seat => s !== null);
+  // A plain index loop, not filter/forEach: those skip empty slots in a sparse array, so a hole
+  // would never be checked. A hole reads as undefined and is rejected like undefined.
+  const seated: Seat[] = [];
+  for (let i = 0; i < table.seats.length; i++) {
+    const s: unknown = table.seats[i];
+    if (s === null) continue;
+    if (typeof s !== "object") throw new TableError("Every seat must be a player or null");
+    seated.push(s as Seat);
+  }
   if (seated.length < MIN_PLAYERS || seated.length > MAX_PLAYERS) {
     throw new TableError(`A table needs ${MIN_PLAYERS} to ${MAX_PLAYERS} players, got ${seated.length}`);
-  }
-  for (const s of seated) {
-    if (typeof s !== "object") throw new TableError("Every seat must be a player or null");
   }
   assertValidPlayerIds(seated.map((s) => s.id));
   let total = 0;
