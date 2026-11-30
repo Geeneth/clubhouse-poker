@@ -297,3 +297,74 @@ describe("starting the game", () => {
     expect(store.getRoom(b)!.phase).toBe("lobby");
   });
 });
+
+describe("playing a hand (CLB-57)", () => {
+  const started = (stack = 1000) => {
+    const store = new RoomStore();
+    const code = store.createRoom();
+    store.updateSettings(code, { startingStack: stack });
+    const ada = store.joinRoom(code, "Ada");
+    const bob = store.joinRoom(code, "Bob");
+    store.startGame(code);
+    return { store, code, ada, bob };
+  };
+
+  test("starting the game deals the first hand at the starting blinds", () => {
+    const { store, code, ada, bob } = started(2000);
+    const live = store.getRoom(code)!.hand!;
+    expect(live.number).toBe(1);
+    expect(live.hand.stage).toBe("betting");
+    expect(live.hand.blinds).toEqual({ small: 10, big: 20 });
+    expect(live.hand.players.map((p) => p.id)).toEqual([ada.playerId, bob.playerId]);
+    expect(live.hand.deck).toHaveLength(48);
+  });
+
+  test("a failed start deals nothing", () => {
+    const store = new RoomStore();
+    const code = store.createRoom();
+    store.joinRoom(code, "Ada");
+    expect(() => store.startGame(code)).toThrow(TableError);
+    expect(store.getRoom(code)!.hand).toBeNull();
+  });
+
+  test("each new game gets its own shuffle", () => {
+    const decks = new Set<string>();
+    for (let i = 0; i < 5; i++) {
+      const { store, code } = started();
+      decks.add(JSON.stringify(store.getRoom(code)!.hand!.hand.deck));
+    }
+    expect(decks.size).toBe(5);
+  });
+
+  test("acting before the game starts is rejected", () => {
+    const store = new RoomStore();
+    const code = store.createRoom();
+    const ada = store.joinRoom(code, "Ada");
+    expectRoomError(() => store.act(code, ada.playerId, { type: "fold" }), "NO_GAME");
+    expectRoomError(() => store.act("ZZZZ", ada.playerId, { type: "fold" }), "ROOM_NOT_FOUND");
+  });
+
+  test("act applies the engine's decision; a rejection changes nothing", () => {
+    const { store, code, ada, bob } = started();
+    const before = store.getRoom(code)!.hand;
+    const toAct = before!.hand.players.find((p) => p.seat === before!.hand.toAct)!.id;
+    const other = toAct === ada.playerId ? bob.playerId : ada.playerId;
+    expect(store.act(code, other, { type: "fold" })).toEqual({ ok: false, reason: "It is not your turn" });
+    expect(store.getRoom(code)!.hand).toBe(before);
+    const r = store.act(code, toAct, { type: "fold" });
+    expect(r.ok).toBe(true);
+    expect(store.getRoom(code)!.hand!.endedBy).toBe("fold");
+    expect(store.getRoom(code)!.hand!.hand.stage).toBe("complete");
+  });
+
+  test("playerByToken finds only the token's owner in that room", () => {
+    const { store, code, ada, bob } = started();
+    expect(store.playerByToken(code, ada.token)?.id).toBe(ada.playerId);
+    expect(store.playerByToken(code, bob.token)?.id).toBe(bob.playerId);
+    expect(store.playerByToken(code, "nope")).toBeUndefined();
+    expect(store.playerByToken(code, null)).toBeUndefined();
+    expect(store.playerByToken(code, ada.playerId)).toBeUndefined();
+    const other = store.createRoom();
+    expect(store.playerByToken(other, ada.token)).toBeUndefined();
+  });
+});
