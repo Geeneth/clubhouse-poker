@@ -268,7 +268,8 @@ export function createTable(seats: readonly (Seat | null)[]): Table {
   for (const s of seated) {
     if (!isValidStack(s.stack)) throw new InvalidStackError(s.id, s.stack);
   }
-  return { seats: seats.map((s) => (s ? { ...s } : null)), button: null };
+  // Copy id and stack explicitly: a spread drops fields that come from a prototype or getter (CLB-47).
+  return { seats: seats.map((s) => (s ? { id: s.id, stack: s.stack } : null)), button: null };
 }
 
 /** Seats that can be dealt in: occupied and not busted. */

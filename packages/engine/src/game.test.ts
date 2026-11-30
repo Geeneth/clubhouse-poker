@@ -1,8 +1,9 @@
 import { describe, expect, test } from "vitest";
 import {
   applyAction, createDeck, createTable, legalActions, nextHand, settleHand, settleShowdown, shuffle, seededRandomInt, startHand,
-  TableError, type Action, type HandResult, type HandState, type Table,
+  TableError, type Action, type HandResult, type HandState, type Seat, type Table,
 } from "./index";
+import { assertValidTable } from "./table";
 
 const blinds = { small: 5, big: 10 };
 type Strategy = (h: HandState) => Action;
@@ -278,5 +279,60 @@ describe("nextHand only accepts a hand started from the table it is given (CLB-3
     const idle = done.players.find((p) => p.stack === p.startingStack)!;
     const forged: HandState = { ...done, players: done.players.filter((p) => p !== idle) };
     expect(() => nextHand(t, forged)).toThrow(TableError);
+  });
+});
+
+describe("seats whose id and stack are not own properties (CLB-47)", () => {
+  /** A seat that keeps id and stack behind getters on its class prototype. */
+  class Player {
+    private readonly _id: string;
+    private readonly _stack: number;
+    constructor(id: string, stack: number) {
+      this._id = id;
+      this._stack = stack;
+    }
+    get id(): string {
+      return this._id;
+    }
+    get stack(): number {
+      return this._stack;
+    }
+  }
+  const protoSeat = (id: string, stack: number): Seat => Object.create({ id, stack }) as Seat;
+
+  test("createTable copies id and stack from class-instance seats", () => {
+    const t = createTable([new Player("a", 100), new Player("b", 100)]);
+    expect(t.seats).toEqual([{ id: "a", stack: 100 }, { id: "b", stack: 100 }]);
+    expect(() => assertValidTable(t)).not.toThrow();
+    expect(() => startHand(t, shuffle(createDeck(), seededRandomInt(1)), blinds)).not.toThrow();
+  });
+
+  test("createTable copies id and stack from Object.create seats", () => {
+    const t = createTable([{ id: "a", stack: 100 }, protoSeat("c", 100), null, { id: "b", stack: 100 }]);
+    expect(t.seats).toEqual([{ id: "a", stack: 100 }, { id: "c", stack: 100 }, null, { id: "b", stack: 100 }]);
+    expect(() => assertValidTable(t)).not.toThrow();
+    expect(() => startHand(t, shuffle(createDeck(), seededRandomInt(2)), blinds)).not.toThrow();
+  });
+
+  const playOn = (seats: Table["seats"]) => {
+    const t: Table = { seats, button: null };
+    const { result } = play(t, 3, fold);
+    const next = nextHand(t, result.hand);
+    expect(() => assertValidTable(next.table)).not.toThrow();
+    expect(next.table.seats.map((s) => s?.id)).toEqual(seats.map((s) => s?.id));
+    expect(next.table.seats.reduce((sum, s) => sum + (s?.stack ?? 0), 0)).toBe(300);
+    expect(() => startHand(next.table, shuffle(createDeck(), seededRandomInt(4)), blinds)).not.toThrow();
+    return next;
+  };
+
+  test("an Object.create seat keeps its id through startHand -> settleShowdown -> nextHand -> startHand", () => {
+    // The original report: seat 1 came back as { stack: 95 } with no id, and the next startHand threw.
+    const next = playOn([{ id: "a", stack: 100 }, protoSeat("c", 100), { id: "b", stack: 100 }]);
+    expect(next.table.seats[1]).toEqual({ id: "c", stack: next.table.seats[1]!.stack });
+  });
+
+  test("a class-instance seat keeps its id through startHand -> settleShowdown -> nextHand -> startHand", () => {
+    const next = playOn([{ id: "a", stack: 100 }, new Player("c", 100), { id: "b", stack: 100 }]);
+    expect(next.table.seats[1]).toEqual({ id: "c", stack: next.table.seats[1]!.stack });
   });
 });
