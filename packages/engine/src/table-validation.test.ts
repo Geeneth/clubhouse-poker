@@ -310,3 +310,33 @@ describe("regression (CLB-39): the table's button is checked", () => {
     expect(() => nextHand({ ...t, button: "0" } as unknown as Table, h)).toThrow(TableError);
   });
 });
+
+describe("regression (CLB-40): startHand rejects a sparse deck with a missing card", () => {
+  const t = () => createTable([{ id: "a", stack: 100 }, { id: "b", stack: 100 }]);
+  const tableBlinds = { small: 5, big: 10 };
+
+  test("51 cards with length set to 52 (an empty last slot) throws TableError", () => {
+    const d = createDeck().slice(0, 51);
+    d.length = 52;
+    expect(51 in d).toBe(false);
+    expect(() => startHand(t(), d, tableBlinds)).toThrow(TableError);
+  });
+
+  test("a full deck with its last card deleted throws TableError", () => {
+    const d = [...createDeck()];
+    delete d[51];
+    expect(d).toHaveLength(52);
+    expect(() => startHand(t(), d, tableBlinds)).toThrow(TableError);
+  });
+
+  test("a hole in the middle of the deck throws TableError", () => {
+    const d = [...createDeck()];
+    delete d[10];
+    expect(() => startHand(t(), d, tableBlinds)).toThrow(TableError);
+  });
+
+  test("a normal shuffled deck still starts a hand", () => {
+    const h = startHand(t(), shuffle(createDeck(), seededRandomInt(3)), tableBlinds);
+    expect(h.players).toHaveLength(2);
+  });
+});
