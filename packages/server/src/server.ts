@@ -17,6 +17,7 @@ import {
   type ServerMessage,
 } from "./protocol";
 import { parseClientMessage } from "./validate";
+import { handResultView, playerView, tableView } from "./views";
 
 export const DEFAULT_PORT = 3000;
 /** Largest incoming WebSocket frame, in bytes. Lobby messages are tiny; bigger frames close the socket. */
@@ -61,6 +62,8 @@ interface Connection {
   /** "host" if this connection created the room, "player" if it joined it, null if neither yet. */
   role: "host" | "player" | null;
   roomCode: string | null;
+  /** The secret token this connection got when it joined (players only). Identifies who acts. */
+  token: string | null;
 }
 
 /** Build the lobby every client sees from an allow-list of fields. Never includes tokens. */
@@ -98,6 +101,28 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     }
   };
 
+  /** Send every connection in the room its own view of the hand, then the result if the hand just ended. */
+  const broadcastHand = (roomCode: string, withResult: boolean): void => {
+    const room = store.getRoom(roomCode);
+    if (!room || !room.hand) return;
+    const table = tableView(room);
+    const result = withResult ? handResultView(room.hand) : null;
+    for (const [ws, conn] of connections) {
+      if (conn.roomCode !== room.code) continue;
+      if (conn.role === "host") {
+        if (table) send(ws, { type: "tableView", view: table });
+      } else if (conn.role === "player") {
+        const player = store.playerByToken(room.code, conn.token);
+        const view = player ? playerView(room, player.id) : null;
+        if (view) send(ws, { type: "playerView", view });
+      }
+    }
+    if (result) {
+      const message: ServerMessage = { type: "handResult", result };
+      for (const [ws, conn] of connections) if (conn.roomCode === room.code) send(ws, message);
+    }
+  };
+
   const handle = (ws: WebSocket, conn: Connection, message: ClientMessage): void => {
     switch (message.type) {
       case "createRoom": {
@@ -118,6 +143,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         const room = store.getRoom(message.roomCode)!;
         conn.role = "player";
         conn.roomCode = room.code;
+        conn.token = joined.token;
         send(ws, {
           type: "joined",
           roomCode: room.code,
@@ -139,7 +165,19 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
           return sendError(ws, "NOT_HOST", "Only the host can start the game.", message.type);
         }
         store.startGame(conn.roomCode);
-        return broadcastLobby(conn.roomCode);
+        broadcastLobby(conn.roomCode);
+        return broadcastHand(conn.roomCode, true);
+      }
+      case "act": {
+        // The player is whoever this connection joined as (looked up by its own token), never an id
+        // from the message.
+        const player = conn.role === "player" ? store.playerByToken(conn.roomCode, conn.token) : undefined;
+        if (!player || conn.roomCode === null) {
+          return sendError(ws, "NOT_A_PLAYER", "Only a player in this room can act.", message.type);
+        }
+        const outcome = store.act(conn.roomCode, player.id, message.action);
+        if (!outcome.ok) return sendError(ws, "ACTION_REJECTED", outcome.reason, message.type);
+        return broadcastHand(conn.roomCode, outcome.live.result !== null);
       }
     }
   };
@@ -172,7 +210,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
 
   const wss = new WebSocketServer({ server: http, path: WS_PATH, maxPayload: MAX_MESSAGE_BYTES });
   wss.on("connection", (ws) => {
-    const conn: Connection = { role: null, roomCode: null };
+    const conn: Connection = { role: null, roomCode: null, token: null };
     connections.set(ws, conn);
     ws.on("message", (data, isBinary) => onMessage(ws, conn, data, isBinary));
     // The player stays in the room when their connection closes (reconnecting is CLB-59).

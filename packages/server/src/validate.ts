@@ -1,7 +1,7 @@
 // Checks every incoming client message by hand (CLB-56). This is the trust boundary: nothing a
 // client sends is used until it has passed these checks. Ranges and game rules are checked later
 // by the room store and the engine; this file checks shapes and types.
-import type { ClientMessage, ClientMessageType, ErrorCode, LobbySettings } from "./protocol";
+import type { ClientMessage, ClientMessageType, ErrorCode, LobbySettings, PlayerAction } from "./protocol";
 
 /** Longest room code string accepted before trimming (codes are 4 letters; leave room for spaces). */
 export const MAX_ROOM_CODE_INPUT_LENGTH = 16;
@@ -12,7 +12,10 @@ export type ParseResult =
   | { readonly ok: true; readonly message: ClientMessage }
   | { readonly ok: false; readonly code: ErrorCode; readonly message: string; readonly requestType?: ClientMessageType };
 
-const CLIENT_MESSAGE_TYPES: readonly ClientMessageType[] = ["createRoom", "joinRoom", "updateSettings", "startGame"];
+const CLIENT_MESSAGE_TYPES: readonly ClientMessageType[] = ["createRoom", "joinRoom", "updateSettings", "startGame", "act"];
+
+const SIMPLE_ACTIONS = ["fold", "check", "call", "allIn"] as const;
+const SIZED_ACTIONS = ["bet", "raise"] as const;
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -58,6 +61,25 @@ export function parseClientMessage(raw: string): ParseResult {
         return bad("joinRoom", "Enter a nickname.");
       }
       return { ok: true, message: { type: "joinRoom", roomCode, nickname } };
+    }
+
+    case "act": {
+      // Only the action is read. Any player id, seat or token in the message is ignored: the server
+      // acts for the player this connection joined as. Amount rules are the engine's to check.
+      const action = has(data, "action") ? data.action : undefined;
+      if (!isPlainObject(action)) return bad("act", "The action must be an object.");
+      const kind = has(action, "type") ? action.type : undefined;
+      let checked: PlayerAction;
+      if ((SIMPLE_ACTIONS as readonly unknown[]).includes(kind)) {
+        checked = { type: kind as (typeof SIMPLE_ACTIONS)[number] };
+      } else if ((SIZED_ACTIONS as readonly unknown[]).includes(kind)) {
+        const amount = has(action, "amount") ? action.amount : undefined;
+        if (typeof amount !== "number") return bad("act", `A ${String(kind)} needs an amount.`);
+        checked = { type: kind as (typeof SIZED_ACTIONS)[number], amount };
+      } else {
+        return bad("act", "Unknown action.");
+      }
+      return { ok: true, message: { type: "act", action: checked } };
     }
 
     case "updateSettings": {

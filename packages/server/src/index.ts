@@ -6,6 +6,22 @@ export * from "./rooms";
 // BlindSpeed is the same type in rooms.ts and protocol.ts; rooms.ts's is exported above.
 export { HEALTH_PATH, WS_PATH } from "./protocol";
 export type {
+  ActMessage,
+  CardSuit,
+  CardView,
+  HandCategory,
+  HandResultMessage,
+  HandResultView,
+  LegalActionView,
+  PlayerAction,
+  PlayerAmount,
+  PlayerView,
+  PlayerViewMessage,
+  RevealedHandView,
+  Street,
+  TablePlayerView,
+  TableView,
+  TableViewMessage,
   ClientMessage,
   ClientMessageType,
   CreateRoomMessage,
@@ -24,3 +40,5 @@ export type {
   UpdateSettingsMessage,
 } from "./protocol";
 export * from "./server";
+export * from "./play";
+export * from "./views";

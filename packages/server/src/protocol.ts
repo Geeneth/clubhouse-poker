@@ -63,7 +63,24 @@ export interface StartGameMessage {
   readonly type: "startGame";
 }
 
-export type ClientMessage = CreateRoomMessage | JoinRoomMessage | UpdateSettingsMessage | StartGameMessage;
+/**
+ * An action as a phone sends it. Bet and raise amounts are the player's total bet on this street
+ * ("raise to"), as in the engine. Other actions carry no amount.
+ */
+export type PlayerAction =
+  | { readonly type: "fold" | "check" | "call" | "allIn" }
+  | { readonly type: "bet" | "raise"; readonly amount: number };
+
+/**
+ * Phone: act in the current hand. The server acts for the player this connection joined as; any
+ * player id, seat or token in the message is ignored.
+ */
+export interface ActMessage {
+  readonly type: "act";
+  readonly action: PlayerAction;
+}
+
+export type ClientMessage = CreateRoomMessage | JoinRoomMessage | UpdateSettingsMessage | StartGameMessage | ActMessage;
 export type ClientMessageType = ClientMessage["type"];
 
 // ---------------------------------------------------------------------------------------------
@@ -94,6 +111,115 @@ export interface LobbyMessage {
   readonly lobby: Lobby;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Game views (CLB-57). Built on the server from an allow-list of fields: the deck and other
+// players' hole cards are never in them.
+// ---------------------------------------------------------------------------------------------
+
+export type CardSuit = "clubs" | "diamonds" | "hearts" | "spades";
+
+/** A card. Rank is 2 to 14, where 11 = J, 12 = Q, 13 = K and 14 = A. */
+export interface CardView {
+  readonly rank: number;
+  readonly suit: CardSuit;
+}
+
+export type Street = "preflop" | "flop" | "turn" | "river";
+
+/** A player at the table as everyone sees them. "out" means not dealt into this hand (no chips). */
+export interface TablePlayerView {
+  readonly id: string;
+  readonly nickname: string;
+  readonly seat: number;
+  /** Chips behind (not yet bet). */
+  readonly stack: number;
+  /** Chips bet on the current street. */
+  readonly bet: number;
+  readonly status: "active" | "allIn" | "folded" | "out";
+}
+
+/** What the table screen sees, and the public part of every player's view. */
+export interface TableView {
+  readonly handNumber: number;
+  readonly street: Street;
+  /** "betting" while the hand is being played, "complete" once it is over and paid out. */
+  readonly stage: "betting" | "complete";
+  readonly board: readonly CardView[];
+  /** Chips in the pot from earlier streets (this street's bets are in each player's `bet`). */
+  readonly pot: number;
+  /** The highest bet on this street. */
+  readonly currentBet: number;
+  readonly blinds: { readonly small: number; readonly big: number };
+  /** Player id of the dealer button, the small blind and the big blind. */
+  readonly button: string;
+  readonly smallBlind: string;
+  readonly bigBlind: string;
+  /** Player id of whose turn it is, or null when nobody can act. */
+  readonly toAct: string | null;
+  /** Every seated player, in seat order. */
+  readonly players: readonly TablePlayerView[];
+}
+
+/** A legal action for the player whose turn it is. Bet/raise min and max are "raise to" totals. */
+export type LegalActionView =
+  | { readonly type: "fold" }
+  | { readonly type: "check" }
+  | { readonly type: "call"; readonly amount: number }
+  | { readonly type: "bet"; readonly min: number; readonly max: number }
+  | { readonly type: "raise"; readonly min: number; readonly max: number }
+  | { readonly type: "allIn"; readonly amount: number };
+
+/** What one phone sees: the table view plus its own hole cards and, on its turn, its legal actions. */
+export interface PlayerView {
+  readonly table: TableView;
+  readonly playerId: string;
+  /** This player's two hole cards, or null if they were not dealt into this hand. */
+  readonly hole: readonly CardView[] | null;
+  /** Empty unless it is this player's turn. */
+  readonly legalActions: readonly LegalActionView[];
+}
+
+export type HandCategory =
+  | "high-card"
+  | "pair"
+  | "two-pair"
+  | "three-of-a-kind"
+  | "straight"
+  | "flush"
+  | "full-house"
+  | "four-of-a-kind"
+  | "straight-flush";
+
+/** A hand shown at showdown. */
+export interface RevealedHandView {
+  readonly playerId: string;
+  readonly hole: readonly CardView[];
+  readonly category: HandCategory;
+  /** The five cards that make the hand. */
+  readonly cards: readonly CardView[];
+}
+
+export interface PlayerAmount {
+  readonly playerId: string;
+  readonly amount: number;
+}
+
+/** How a finished hand was paid out. Sent to everyone. */
+export interface HandResultView {
+  readonly handNumber: number;
+  /** "showdown" if hands were shown, "fold" if everyone else folded (then nothing is revealed). */
+  readonly endedBy: "showdown" | "fold";
+  readonly board: readonly CardView[];
+  /** Main pot first, then side pots, each with what its winners were paid. */
+  readonly pots: readonly { readonly amount: number; readonly winners: readonly PlayerAmount[] }[];
+  /** Total won per player, in seat order (winners only). */
+  readonly winners: readonly PlayerAmount[];
+  /** Uncalled chips given back (not won), in seat order. */
+  readonly returned: readonly PlayerAmount[];
+  /** Hands shown at showdown, in seat order. Empty when the hand ended in folds. */
+  readonly revealed: readonly RevealedHandView[];
+}
+
 export type ErrorCode =
   /** The message was not valid JSON, or not a JSON object. */
   | "BAD_JSON"
@@ -115,6 +241,12 @@ export type ErrorCode =
   | "ROOM_FULL"
   | "GAME_STARTED"
   | "INVALID_SETTINGS"
+  /** There is no hand being played in this room. */
+  | "NO_GAME"
+  /** Only a player who joined the room can act (not the table screen, not a stranger). */
+  | "NOT_A_PLAYER"
+  /** The engine rejected the action (not your turn, not legal, wrong amount). The message is the engine's reason. */
+  | "ACTION_REJECTED"
   /** Something went wrong on the server. Nothing changed. */
   | "INTERNAL_ERROR";
 
@@ -128,5 +260,30 @@ export interface ErrorMessage {
   readonly requestType?: ClientMessageType;
 }
 
-export type ServerMessage = RoomCreatedMessage | JoinedMessage | LobbyMessage | ErrorMessage;
+/** Sent to the table screen (host) after every change in the hand. */
+export interface TableViewMessage {
+  readonly type: "tableView";
+  readonly view: TableView;
+}
+
+/** Sent to each player's phone after every change in the hand: only that player's own view. */
+export interface PlayerViewMessage {
+  readonly type: "playerView";
+  readonly view: PlayerView;
+}
+
+/** Sent to everyone in the room when a hand ends, after the views. */
+export interface HandResultMessage {
+  readonly type: "handResult";
+  readonly result: HandResultView;
+}
+
+export type ServerMessage =
+  | RoomCreatedMessage
+  | JoinedMessage
+  | LobbyMessage
+  | TableViewMessage
+  | PlayerViewMessage
+  | HandResultMessage
+  | ErrorMessage;
 export type ServerMessageType = ServerMessage["type"];
