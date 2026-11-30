@@ -73,6 +73,7 @@ describe("tableView", () => {
         status: "active",
         connected: true,
       })),
+      waitingForRebuy: false,
     });
   });
 

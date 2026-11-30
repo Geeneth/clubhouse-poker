@@ -76,6 +76,7 @@ export function tableView(room: Room, connected: ReadonlySet<string>): TableView
     turnEndsAt: room.turn ? room.turn.endsAt : null,
     turnId: room.turn ? room.turn.id : null,
     players,
+    waitingForRebuy: room.waitingForRebuy,
   };
 }
 
@@ -96,6 +97,8 @@ const legalActionView = (a: LegalAction): LegalActionView => {
 /**
  * One player's view: the table view plus their own hole cards and, on their turn, the engine's
  * legal actions. Null before the game starts. `connected` is as for tableView.
+ * A busted player (a spectator, CLB-62) gets the same table view with no hole cards, since they
+ * are not dealt in, plus whether they can still rebuy.
  */
 export function playerView(room: Room, playerId: string, connected: ReadonlySet<string>): PlayerView | null {
   const table = tableView(room, connected);
@@ -108,6 +111,9 @@ export function playerView(room: Room, playerId: string, connected: ReadonlySet<
     playerId,
     hole: me ? me.hole.map(cardView) : null,
     legalActions: myTurn ? legalActions(live.hand).map(legalActionView) : [],
+    busted: room.busted.includes(playerId),
+    canRebuy: room.rebuyable.includes(playerId),
+    rebuyPending: room.pendingRebuys.includes(playerId),
   };
 }
 

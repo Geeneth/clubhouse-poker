@@ -296,6 +296,8 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
       try {
         const outcome = store.nextHand(roomCode);
         if (outcome.gameOver) return broadcastGameOver(roomCode, outcome.gameOver);
+        // One player holds every chip but someone can still rebuy: show everyone, and wait for a rebuy.
+        if (outcome.waitingForRebuy) return broadcastHand(roomCode, false);
         // The new hand may already be over (everyone all-in from the blinds); then send its result too.
         broadcastHand(roomCode, store.getRoom(roomCode)?.hand?.result != null);
       } catch (e) {
@@ -370,6 +372,17 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
           return sendError(ws, "ALREADY_IN_ROOM", "This device is already in a room.", message.type);
         }
         return reconnect(ws, conn, message.roomCode, message.token);
+      }
+      case "rebuy": {
+        // As for act: the player is whoever this connection joined as, never an id from the message.
+        const player = conn.role === "player" ? store.playerByToken(conn.roomCode, conn.token) : undefined;
+        if (!player || conn.roomCode === null) {
+          return sendError(ws, "NOT_A_PLAYER", "Only a player in this room can rebuy.", message.type);
+        }
+        const outcome = store.rebuy(conn.roomCode, player.id);
+        // If the night was waiting, a new hand was just dealt (and may already be over if everyone
+        // was all-in from the blinds); otherwise everyone's view just shows the rebuy is in.
+        return broadcastHand(conn.roomCode, outcome.dealt && store.getRoom(conn.roomCode)?.hand?.result != null);
       }
       case "endNight": {
         if (conn.role !== "host" || conn.roomCode === null) {

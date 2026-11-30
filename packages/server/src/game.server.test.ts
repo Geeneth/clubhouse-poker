@@ -14,6 +14,9 @@ class Client {
   readonly received: ServerMessage[] = [];
   /** When set, called for each playerView where it is this phone's turn; the result is sent as an act. */
   autoPlay: ((view: PlayerView) => PlayerAction) | null = null;
+  /** When true, the phone rebuys (once) as soon as its view says it can (CLB-62). */
+  autoRebuy = false;
+  private rebought = false;
   private waiters: Array<() => void> = [];
   private constructor(readonly ws: WebSocket) {
     ws.on("message", (data) => {
@@ -21,6 +24,10 @@ class Client {
       this.received.push(msg);
       if (this.autoPlay && msg.type === "playerView" && msg.view.legalActions.length > 0) {
         this.send({ type: "act", action: this.autoPlay(msg.view) });
+      }
+      if (this.autoRebuy && !this.rebought && msg.type === "playerView" && msg.view.canRebuy) {
+        this.rebought = true;
+        this.send({ type: "rebuy" });
       }
       const waiters = this.waiters;
       this.waiters = [];
@@ -170,12 +177,15 @@ describe("the next hand starts by itself", () => {
 const SEED = 1;
 
 describe("a full game over WebSockets", () => {
-  test("hands are played until one player has every chip; then everyone gets the final standings", async () => {
+  test("hands are played until one player has every chip and nobody can rebuy; then everyone gets the final standings", async () => {
     const names = ["Ada", "Bob", "Cy", "Dee"];
     // A known deck and known bot choices, so the game lasts several hands and players bust one by one.
     const game = await startedGame(names, 5, 100, new RoomStore({ shuffleRandomInt: seededRandomInt(SEED) }));
     const rand = seededRandomInt(SEED + 1);
-    for (const p of game.phones) p.client.autoPlay = bot(rand);
+    for (const p of game.phones) {
+      p.client.autoPlay = bot(rand);
+      p.client.autoRebuy = true;
+    }
     await start(game);
     await game.host.until(has("gameOver"), 20_000);
     for (const p of game.phones) await p.client.until(has("gameOver"));
@@ -184,7 +194,12 @@ describe("a full game over WebSockets", () => {
     expect(over.reason).toBe("winner");
     expect(over.standings).toHaveLength(4);
     expect(over.standings.map((s) => s.place)).toEqual([1, 2, 3, 4]);
-    expect(over.standings[0]).toMatchObject({ playerId: over.winner, chips: 400 });
+    const views = tableViews(game.host);
+    // Every player who busted rebought once (the night can't end before), each for the starting stack.
+    const finalChips = chipsIn(views.at(-1)!);
+    expect(finalChips).toBeGreaterThanOrEqual(400 + 3 * 100);
+    expect(finalChips).toBeLessThanOrEqual(400 + 4 * 100);
+    expect(over.standings[0]).toMatchObject({ playerId: over.winner, chips: finalChips });
     expect(over.standings.slice(1).every((s) => s.chips === 0)).toBe(true);
     expect(new Set(over.standings.map((s) => s.nickname))).toEqual(new Set(names));
     // Everyone got the same game-over message.
@@ -192,12 +207,17 @@ describe("a full game over WebSockets", () => {
     // The lobby says the night is over.
     expect(game.host.last("lobby")!.lobby.phase).toBe("over");
 
-    const views = tableViews(game.host);
     const results = game.host.all("handResult");
     expect(results.length).toBeGreaterThan(1);
     expect(results.map((r) => r.result.handNumber)).toEqual(results.map((_, i) => i + 1));
-    // Total chips are the same at every point of every hand, before and after.
-    for (const v of views) expect(chipsIn(v)).toBe(400);
+    // Total chips change only by whole rebuys (100 each) and never go down.
+    let previous = 400;
+    for (const v of views) {
+      const chips = chipsIn(v);
+      expect((chips - 400) % 100).toBe(0);
+      expect(chips).toBeGreaterThanOrEqual(previous);
+      previous = chips;
+    }
     // The game-over message comes after the last hand's result, and no hand starts after it.
     const overAt = game.host.received.findIndex((m) => m.type === "gameOver");
     const lastResultAt = game.host.received.map((m) => m.type).lastIndexOf("handResult");
@@ -205,16 +225,20 @@ describe("a full game over WebSockets", () => {
     await sleep(50);
     expect(game.host.received.slice(overAt).some((m) => m.type === "tableView" || m.type === "handResult")).toBe(false);
 
-    // A player who busts is shown as out from the next hand on, and is never dealt in again.
+    // A player who busts is shown as out from the next hand on. They can be dealt in again only once,
+    // after their one rebuy (these bots usually rebuy before the next hand, so they rarely show as out).
     const outSince = new Map<string, number>();
+    const cameBack = new Set<string>();
     for (const v of views) {
       if (v.stage !== "betting") continue;
       for (const p of v.players) {
         if (p.status === "out") {
           expect(p.stack).toBe(0);
           if (!outSince.has(p.id)) outSince.set(p.id, v.handNumber);
-        } else {
-          expect(outSince.has(p.id), `${p.id} dealt in after busting`).toBe(false);
+        } else if (outSince.has(p.id)) {
+          expect(cameBack.has(p.id), `${p.id} dealt in after busting with no rebuy left`).toBe(false);
+          cameBack.add(p.id);
+          outSince.delete(p.id);
         }
       }
     }

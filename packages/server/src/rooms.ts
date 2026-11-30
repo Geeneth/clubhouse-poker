@@ -8,6 +8,9 @@ import {
   legalActions,
   MAX_STACK,
   nextHand as engineNextHand,
+  nightStatus,
+  rebuy as engineRebuy,
+  rebuyablePlayers,
   type Action,
   type BlindLevel,
   type BlindSpeed as EngineBlindSpeed,
@@ -90,6 +93,20 @@ export interface NextHandOutcome {
   readonly knockedOut: readonly string[];
   /** Set when that hand ended the game; then no new hand was dealt. */
   readonly gameOver: GameOver | null;
+  /**
+   * True when one player holds every chip but a busted player can still rebuy (CLB-62): no hand was
+   * dealt, and the night waits for a rebuy or for the host to end it.
+   */
+  readonly waitingForRebuy: boolean;
+}
+
+/** What a rebuy did (CLB-62). */
+export interface RebuyOutcome {
+  /**
+   * True if the rebuy was applied and a new hand dealt straight away (the night was waiting for a
+   * rebuy). False if it is waiting for the current hand to finish: it applies before the next hand.
+   */
+  readonly dealt: boolean;
 }
 
 /**
@@ -141,6 +158,16 @@ export interface Room {
   readonly startedAt: number | null;
   /** The blind level of the current (or last) hand; null in the lobby. */
   readonly blinds: BlindClock | null;
+  /** Ids of players who have used their rebuy (CLB-62), in the order they rebought. */
+  readonly rebuys: readonly string[];
+  /** Ids of players whose rebuy is accepted and applies before the next hand is dealt. */
+  readonly pendingRebuys: readonly string[];
+  /** Ids of players who are busted (no chips, not dealt into hands) right now, in seat order. */
+  readonly busted: readonly string[];
+  /** Ids of busted players who can still rebuy right now, in seat order. */
+  readonly rebuyable: readonly string[];
+  /** True while the night waits for a rebuy because one player holds every chip (see NextHandOutcome). */
+  readonly waitingForRebuy: boolean;
 }
 
 export type RoomErrorReason =
@@ -153,7 +180,8 @@ export type RoomErrorReason =
   | "INVALID_SETTINGS"
   | "NO_GAME"
   | "GAME_OVER"
-  | "TURN_OVER";
+  | "TURN_OVER"
+  | "REBUY_NOT_ALLOWED";
 
 export class RoomError extends Error {
   readonly reason: RoomErrorReason;
@@ -234,6 +262,12 @@ interface MutableRoom {
   startedAt: number | null;
   /** The engine's blind level the current hand was dealt at. */
   blindLevel: BlindLevel | null;
+  /** Every rebuy applied tonight, by player id (the engine's rebuysTaken). */
+  rebuys: string[];
+  /** Rebuys accepted while a hand was on; applied when it is settled, before the next hand is dealt. */
+  pendingRebuys: string[];
+  /** True once the finished hand has been applied to `table` and the night waits for a rebuy. */
+  waitingForRebuy: boolean;
 }
 
 /**
@@ -301,6 +335,9 @@ export class RoomStore {
           lastTurnId: 0,
           startedAt: null,
           blindLevel: null,
+          rebuys: [],
+          pendingRebuys: [],
+          waitingForRebuy: false,
         });
         return code;
       }
@@ -324,6 +361,10 @@ export class RoomStore {
       turn: room.turn,
       startedAt: room.startedAt,
       blinds: this.blindClock(room),
+      rebuys: [...room.rebuys],
+      pendingRebuys: [...room.pendingRebuys],
+      ...this.bustedNow(room),
+      waitingForRebuy: room.waitingForRebuy,
     };
   }
 
@@ -498,20 +539,49 @@ export class RoomStore {
       throw new RoomError("NO_GAME", "The game hasn't started yet.");
     }
     if (room.hand.result === null) throw new Error("The current hand is still being played.");
-    const number = room.hand.number;
-    const outcome = this.settle(room);
-    if (outcome.gameOver) return outcome;
-    // The blind level is read only here, as each hand is dealt: a level that starts mid-hand waits for the next hand.
-    const level = blindsForHand(
-      room.settings.startingStack,
-      room.settings.blindSpeed,
-      this.now() - room.startedAt!,
-      room.blindLevel,
-    );
-    room.hand = dealHand(room.table!, { small: level.small, big: level.big }, this.shuffleRandomInt, number + 1);
-    room.blindLevel = level;
-    this.startTurn(room);
+    // Already settled and waiting for a rebuy: nothing to do until someone rebuys (see rebuy).
+    if (room.waitingForRebuy) return { knockedOut: [], gameOver: null, waitingForRebuy: true };
+    const outcome = this.settle(room, true);
+    if (outcome.gameOver || outcome.waitingForRebuy) return outcome;
+    this.dealNext(room);
     return outcome;
+  }
+
+  /**
+   * A busted player rebuys once, for the starting stack (CLB-62, invariant 18). The engine decides
+   * whether they may. If a hand is on (or just finished and not yet settled), the rebuy is accepted
+   * and applied when that hand is settled, so they are dealt in from the next hand. If the night is
+   * waiting for a rebuy, it is applied now and the next hand is dealt. Throws REBUY_NOT_ALLOWED if the
+   * player isn't busted, has already rebought or already has a rebuy waiting. The caller must have
+   * identified the player from their own connection.
+   */
+  rebuy(code: unknown, playerId: string): RebuyOutcome {
+    const room = this.requireRoom(code);
+    if (room.phase === "over") throw new RoomError("GAME_OVER", "This night is over.");
+    if (room.phase !== "playing" || room.hand === null || room.table === null) {
+      throw new RoomError("NO_GAME", "The game hasn't started yet.");
+    }
+    if (room.pendingRebuys.includes(playerId)) {
+      throw new RoomError("REBUY_NOT_ALLOWED", "Your rebuy is already in: you're dealt in from the next hand.");
+    }
+    const { busted, rebuyable } = this.bustedNow(room);
+    if (!rebuyable.includes(playerId)) {
+      const reason = !room.players.some((p) => p.id === playerId)
+        ? "Only a player in this room can rebuy."
+        : busted.includes(playerId)
+          ? "You've already used your rebuy."
+          : "Only a busted player can rebuy.";
+      throw new RoomError("REBUY_NOT_ALLOWED", reason);
+    }
+    if (!room.waitingForRebuy) {
+      room.pendingRebuys.push(playerId);
+      return { dealt: false };
+    }
+    this.applyRebuy(room, playerId);
+    if (nightStatus(room.table, room.rebuys).kind !== "playing") return { dealt: false };
+    room.waitingForRebuy = false;
+    this.dealNext(room);
+    return { dealt: true };
   }
 
   /**
@@ -531,8 +601,9 @@ export class RoomStore {
       this.finish(room, { reason: "hostEnded", winner: null }, table);
       return room.gameOver!;
     }
-    if (room.hand.result !== null) {
-      const outcome = this.settle(room);
+    if (room.hand.result !== null && !room.waitingForRebuy) {
+      // Rebuys still waiting are dropped: the night ends before they would be dealt in.
+      const outcome = this.settle(room, false);
       if (outcome.gameOver) return outcome.gameOver;
     }
     this.finish(room, { reason: "hostEnded", winner: null });
@@ -540,11 +611,12 @@ export class RoomStore {
   }
 
   /**
-   * Apply the room's finished hand to its table with the engine's nextHand, record who busted, and
-   * end the night if the game is over. Does not deal. The one place the game-over decision is made
-   * (CLB-62 will change it so the game ends only when no busted player can still rebuy).
+   * Apply the room's finished hand to its table with the engine's nextHand, record who busted, apply
+   * the rebuys that were waiting for this hand to end (if `withRebuys`), then ask the engine's
+   * nightStatus where the night stands: over (one player holds every chip and nobody can rebuy),
+   * waiting for a rebuy, or playing on. Does not deal. The one place the game-over decision is made.
    */
-  private settle(room: MutableRoom): NextHandOutcome {
+  private settle(room: MutableRoom, withRebuys: boolean): NextHandOutcome {
     const live = room.hand!;
     const next = engineNextHand(room.table!, live.hand);
     for (const id of next.knockedOut) {
@@ -552,11 +624,53 @@ export class RoomStore {
       room.busts.push({ id, handNumber: live.number, startingStack: p.startingStack });
     }
     room.table = next.table;
-    if (next.gameOver) {
-      this.finish(room, { reason: "winner", winner: next.gameOver.winner });
-      return { knockedOut: next.knockedOut, gameOver: room.gameOver };
+    const pending = room.pendingRebuys;
+    room.pendingRebuys = [];
+    if (withRebuys) for (const id of pending) this.applyRebuy(room, id);
+    const status = nightStatus(room.table, room.rebuys);
+    if (status.kind === "over") {
+      this.finish(room, { reason: "winner", winner: status.winner });
+      return { knockedOut: next.knockedOut, gameOver: room.gameOver, waitingForRebuy: false };
     }
-    return { knockedOut: next.knockedOut, gameOver: null };
+    room.waitingForRebuy = status.kind === "waitingForRebuy";
+    return { knockedOut: next.knockedOut, gameOver: null, waitingForRebuy: room.waitingForRebuy };
+  }
+
+  /** Apply one rebuy to the settled table with the engine: the player's stack becomes the starting stack. */
+  private applyRebuy(room: MutableRoom, playerId: string): void {
+    const r = engineRebuy(room.table!, playerId, room.settings.startingStack, room.rebuys);
+    room.table = r.table;
+    room.rebuys = [...r.rebuysTaken];
+    // They are back in: they no longer count as busted for the final standings.
+    room.busts = room.busts.filter((b) => b.id !== playerId);
+  }
+
+  /** Deal the next hand from the settled table, at the blind level for the time since the game started. */
+  private dealNext(room: MutableRoom): void {
+    // The blind level is read only here, as each hand is dealt: a level that starts mid-hand waits for the next hand.
+    const level = blindsForHand(
+      room.settings.startingStack,
+      room.settings.blindSpeed,
+      this.now() - room.startedAt!,
+      room.blindLevel,
+    );
+    const number = room.hand!.number + 1;
+    room.hand = dealHand(room.table!, { small: level.small, big: level.big }, this.shuffleRandomInt, number);
+    room.blindLevel = level;
+    this.startTurn(room);
+  }
+
+  /**
+   * Who is busted right now and who of them may still rebuy (the engine decides). A hand that is over
+   * but not yet settled counts as settled, so a player who just lost everything is busted straight away;
+   * a player all-in in a hand still being played is not. Rebuys waiting to be applied count as taken.
+   */
+  private bustedNow(room: MutableRoom): { busted: string[]; rebuyable: string[] } {
+    if (room.phase !== "playing" || room.table === null || room.hand === null) return { busted: [], rebuyable: [] };
+    const table =
+      room.hand.result !== null && !room.waitingForRebuy ? engineNextHand(room.table, room.hand.hand).table : room.table;
+    const busted = table.seats.flatMap((s) => (s && s.stack === 0 ? [s.id] : []));
+    return { busted, rebuyable: rebuyablePlayers(table, [...room.rebuys, ...room.pendingRebuys]) };
   }
 
   private finish(room: MutableRoom, how: Pick<GameOver, "reason" | "winner">, table: Table = room.table!): void {

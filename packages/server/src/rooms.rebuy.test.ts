@@ -1,0 +1,204 @@
+// Rebuy once, or stay as a spectator (CLB-62): the room store's side. The engine decides who may rebuy.
+import { describe, expect, test } from "vitest";
+import { legalActions, seededRandomInt, type Table } from "@clubhouse/engine";
+import { RoomError, RoomStore } from "./rooms";
+import { playerView, tableView } from "./views";
+
+const total = (t: Table): number => t.seats.reduce((s, p) => s + (p ? p.stack : 0), 0);
+
+const expectRoomError = (fn: () => unknown, reason: string) => {
+  let caught: unknown;
+  try {
+    fn();
+  } catch (e) {
+    caught = e;
+  }
+  expect(caught).toBeInstanceOf(RoomError);
+  expect((caught as RoomError).reason).toBe(reason);
+};
+
+function started(n: number, seed: number, stack = 100) {
+  const store = new RoomStore({ shuffleRandomInt: seededRandomInt(seed) });
+  const code = store.createRoom();
+  store.updateSettings(code, { startingStack: stack });
+  const ids = Array.from({ length: n }, (_, i) => store.joinRoom(code, `P${i + 1}`).playerId);
+  store.startGame(code);
+  return { store, code, ids };
+}
+
+/** Everyone still able to act goes all-in (or calls one) until the hand is over. */
+function shoveOut(store: RoomStore, code: string): void {
+  for (let guard = 0; guard < 100; guard++) {
+    const live = store.getRoom(code)!.hand!;
+    if (live.result !== null) return;
+    const h = live.hand;
+    const actor = h.players.find((p) => p.seat === h.toAct)!;
+    const types = legalActions(h).map((a) => a.type);
+    const r = store.act(code, actor.id, types.includes("allIn") ? { type: "allIn" } : { type: "call" });
+    expect(r.ok).toBe(true);
+  }
+  throw new Error("hand did not end");
+}
+
+/** A game of `n` players whose first hand, all-in for everyone, busts exactly `busts` of them. */
+function afterFirstHandBusts(n: number, busts: number) {
+  for (let seed = 1; seed < 500; seed++) {
+    const g = started(n, seed);
+    shoveOut(g.store, g.code);
+    const out = g.store.getRoom(g.code)!.hand!.hand.players.filter((p) => p.stack === 0).map((p) => p.id);
+    if (out.length === busts) return { ...g, out };
+  }
+  throw new Error("no seed found");
+}
+
+const everyone = (ids: readonly string[]) => new Set(ids);
+
+describe("rebuy (CLB-62)", () => {
+  test("a busted player rebuys once for the starting stack and is dealt in from the next hand", () => {
+    const { store, code, ids, out } = afterFirstHandBusts(3, 1);
+    const busted = out[0]!;
+    // Busted as soon as the hand they lost everything in is over, before the next hand is dealt.
+    const before = store.getRoom(code)!;
+    expect(before.busted).toEqual([busted]);
+    expect(before.rebuyable).toEqual([busted]);
+    expect(playerView(before, busted, everyone(ids))).toMatchObject({ busted: true, canRebuy: true, rebuyPending: false });
+
+    expect(store.rebuy(code, busted)).toEqual({ dealt: false });
+    const pending = store.getRoom(code)!;
+    expect(pending.pendingRebuys).toEqual([busted]);
+    expect(pending.rebuyable).toEqual([]);
+    expect(playerView(pending, busted, everyone(ids))).toMatchObject({ busted: true, canRebuy: false, rebuyPending: true });
+    // Nothing is added to the table until the hand is settled.
+    expect(total(pending.table!)).toBe(300);
+
+    const outcome = store.nextHand(code);
+    expect(outcome).toEqual({ knockedOut: [busted], gameOver: null, waitingForRebuy: false });
+    const after = store.getRoom(code)!;
+    // Total chips grow by exactly the rebuy.
+    expect(total(after.table!)).toBe(300 + 100);
+    expect(after.table!.seats.find((s) => s?.id === busted)!.stack).toBe(100);
+    expect(after.rebuys).toEqual([busted]);
+    expect(after.pendingRebuys).toEqual([]);
+    expect(after.busted).toEqual([]);
+    expect(after.hand!.hand.players.map((p) => p.id)).toContain(busted);
+    expect(playerView(after, busted, everyone(ids))).toMatchObject({ busted: false, canRebuy: false, rebuyPending: false });
+    expect(playerView(after, busted, everyone(ids))!.hole).toHaveLength(2);
+  });
+
+  test("a second rebuy is rejected, both while the first is waiting and after busting again", () => {
+    const { store, code, out } = afterFirstHandBusts(3, 1);
+    const busted = out[0]!;
+    store.rebuy(code, busted);
+    expectRoomError(() => store.rebuy(code, busted), "REBUY_NOT_ALLOWED");
+    store.nextHand(code);
+    // Play on until the rebought player busts again.
+    for (let guard = 0; guard < 500; guard++) {
+      const room = store.getRoom(code)!;
+      if (room.phase === "over" || room.busted.includes(busted)) break;
+      shoveOut(store, code);
+      if (store.getRoom(code)!.busted.includes(busted)) break;
+      const o = store.nextHand(code);
+      if (o.waitingForRebuy) store.rebuy(code, store.getRoom(code)!.rebuyable[0]!);
+    }
+    const room = store.getRoom(code)!;
+    // With this seed the rebought player busts again while the other two play on.
+    expect(room.phase).toBe("playing");
+    expect(room.busted).toContain(busted);
+    expect(room.rebuyable).not.toContain(busted);
+    const chips = total(room.table!);
+    expectRoomError(() => store.rebuy(code, busted), "REBUY_NOT_ALLOWED");
+    expect(store.getRoom(code)!.rebuys.filter((id) => id === busted)).toHaveLength(1);
+    expect(total(store.getRoom(code)!.table!)).toBe(chips);
+  });
+
+  test("a player who isn't busted can't rebuy, and nothing changes", () => {
+    const { store, code, ids } = started(3, 1);
+    for (const id of ids) expectRoomError(() => store.rebuy(code, id), "REBUY_NOT_ALLOWED");
+    // A player all-in mid-hand has a stack of 0 but isn't busted.
+    const h = store.getRoom(code)!.hand!.hand;
+    const actor = h.players.find((p) => p.seat === h.toAct)!;
+    store.act(code, actor.id, { type: "allIn" });
+    expectRoomError(() => store.rebuy(code, actor.id), "REBUY_NOT_ALLOWED");
+    const room = store.getRoom(code)!;
+    expect(room.rebuys).toEqual([]);
+    expect(room.pendingRebuys).toEqual([]);
+    expect(total(room.table!)).toBe(300);
+    expectRoomError(() => store.rebuy(code, "stranger"), "REBUY_NOT_ALLOWED");
+  });
+
+  test("rebuy is rejected before the game starts", () => {
+    const store = new RoomStore();
+    const code = store.createRoom();
+    const p = store.joinRoom(code, "Ada").playerId;
+    expectRoomError(() => store.rebuy(code, p), "NO_GAME");
+  });
+});
+
+describe("game over with rebuys (CLB-62)", () => {
+  test("heads-up: the bust doesn't end the night while the loser can rebuy; their rebuy deals the next hand", () => {
+    const { store, code, ids, out } = afterFirstHandBusts(2, 1);
+    const loser = out[0]!;
+    const outcome = store.nextHand(code);
+    expect(outcome).toEqual({ knockedOut: [loser], gameOver: null, waitingForRebuy: true });
+    const waiting = store.getRoom(code)!;
+    expect(waiting.phase).toBe("playing");
+    expect(waiting.waitingForRebuy).toBe(true);
+    expect(waiting.turn).toBeNull();
+    expect(waiting.hand!.number).toBe(1);
+    expect(tableView(waiting, everyone(ids))!.waitingForRebuy).toBe(true);
+    // Moving on again does nothing while waiting.
+    expect(store.nextHand(code)).toEqual({ knockedOut: [], gameOver: null, waitingForRebuy: true });
+    expect(total(store.getRoom(code)!.table!)).toBe(200);
+
+    expect(store.rebuy(code, loser)).toEqual({ dealt: true });
+    const dealt = store.getRoom(code)!;
+    expect(dealt.waitingForRebuy).toBe(false);
+    expect(dealt.hand!.number).toBe(2);
+    expect(dealt.hand!.hand.players.map((p) => p.id)).toContain(loser);
+    expect(total(dealt.table!)).toBe(300);
+    expect(tableView(dealt, everyone(ids))!.waitingForRebuy).toBe(false);
+  });
+
+  test("the night ends with a winner only once no busted player can rebuy", () => {
+    const { store, code, ids, out } = afterFirstHandBusts(2, 1);
+    store.nextHand(code);
+    store.rebuy(code, out[0]!);
+    for (let guard = 0; guard < 500; guard++) {
+      shoveOut(store, code);
+      const o = store.nextHand(code);
+      if (o.gameOver) {
+        expect(o.gameOver.reason).toBe("winner");
+        // Both players' chips plus the one rebuy, all with the winner.
+        expect(o.gameOver.standings[0]!.chips).toBe(200 + 100 * store.getRoom(code)!.rebuys.length);
+        expect(store.getRoom(code)!.rebuys.filter((id) => id !== o.gameOver!.winner)).toHaveLength(1);
+        return;
+      }
+      if (o.waitingForRebuy) {
+        // The other player busted now and has their own rebuy left.
+        const [next] = store.getRoom(code)!.rebuyable;
+        expect(next).not.toBe(out[0]);
+        expect(ids).toContain(next);
+        store.rebuy(code, next!);
+      }
+    }
+    throw new Error("the night never ended");
+  });
+
+  test("the host can end the night while it waits for a rebuy", () => {
+    const { store, code, out } = afterFirstHandBusts(2, 1);
+    store.nextHand(code);
+    const over = store.endNight(code);
+    expect(over.reason).toBe("hostEnded");
+    expect(over.standings.map((s) => s.chips)).toEqual([200, 0]);
+    expect(over.standings[1]!.playerId).toBe(out[0]);
+    expectRoomError(() => store.rebuy(code, out[0]!), "GAME_OVER");
+  });
+
+  test("a rebuy waiting when the host ends the night is dropped: no chips are added", () => {
+    const { store, code, out } = afterFirstHandBusts(3, 1);
+    store.rebuy(code, out[0]!);
+    const over = store.endNight(code);
+    expect(over.standings.reduce((s, x) => s + x.chips, 0)).toBe(300);
+    expect(store.getRoom(code)!.rebuys).toEqual([]);
+  });
+});

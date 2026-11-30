@@ -104,6 +104,15 @@ export interface EndNightMessage {
   readonly type: "endNight";
 }
 
+/**
+ * Phone: rebuy for the starting stack (CLB-62). Only a busted player who hasn't rebought yet can
+ * (see PlayerView.canRebuy); anyone else gets `REBUY_NOT_ALLOWED`. They are dealt in from the next
+ * hand. On success everyone gets fresh views; there is no separate reply.
+ */
+export interface RebuyMessage {
+  readonly type: "rebuy";
+}
+
 export type ClientMessage =
   | CreateRoomMessage
   | JoinRoomMessage
@@ -111,7 +120,8 @@ export type ClientMessage =
   | StartGameMessage
   | ActMessage
   | ReconnectMessage
-  | EndNightMessage;
+  | EndNightMessage
+  | RebuyMessage;
 export type ClientMessageType = ClientMessage["type"];
 
 // ---------------------------------------------------------------------------------------------
@@ -234,6 +244,11 @@ export interface TableView {
   readonly turnId: number | null;
   /** Every seated player, in seat order. */
   readonly players: readonly TablePlayerView[];
+  /**
+   * True when one player holds every chip but a busted player can still rebuy (CLB-62): no new hand
+   * starts until someone rebuys or the host ends the night.
+   */
+  readonly waitingForRebuy: boolean;
 }
 
 /** A legal action for the player whose turn it is. Bet/raise min and max are "raise to" totals. */
@@ -253,6 +268,15 @@ export interface PlayerView {
   readonly hole: readonly CardView[] | null;
   /** Empty unless it is this player's turn. */
   readonly legalActions: readonly LegalActionView[];
+  /**
+   * True if this player has no chips and is not dealt into hands: they watch as a spectator (CLB-62).
+   * True as soon as the hand they lost everything in is over.
+   */
+  readonly busted: boolean;
+  /** True if this player is busted and can still rebuy (send `rebuy`). Each player can rebuy once. */
+  readonly canRebuy: boolean;
+  /** True if this player's rebuy is in and they will be dealt in from the next hand. */
+  readonly rebuyPending: boolean;
 }
 
 export type HandCategory =
@@ -329,6 +353,8 @@ export type ErrorCode =
   | "GAME_OVER"
   /** The action was for a turn that is already over (the turn timer acted, or someone else's turn began). */
   | "TURN_OVER"
+  /** The rebuy was rejected: the player isn't busted, has already rebought or already has a rebuy in. */
+  | "REBUY_NOT_ALLOWED"
   /** Something went wrong on the server. Nothing changed. */
   | "INTERNAL_ERROR";
 
