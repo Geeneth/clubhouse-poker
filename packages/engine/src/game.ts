@@ -54,6 +54,11 @@ export function nextHand(callerTable: Table, hand: HandState): NextHand {
   const stacks = new Map<number, number>();
   for (const p of players) {
     assertValidPlayerId(p.id);
+    // The seat must be a real index: table.seats["0"] finds seat 0, but the stacks Map keeps "0" and 0
+    // apart, so a string seat would skip the duplicate check and its result would be dropped (CLB-51).
+    if (!Number.isInteger(p.seat) || p.seat < 0 || p.seat >= table.seats.length) {
+      throw new TableError(`Invalid seat for ${p.id}: ${String(p.seat)}`);
+    }
     const seat = table.seats[p.seat];
     if (!seat || seat.id !== p.id) throw new TableError(`Seat ${p.seat} does not hold ${p.id} at this table`);
     if (!Number.isInteger(p.stack) || p.stack < 0) throw new TableError(`Invalid stack for ${p.id}: ${p.stack}`);
