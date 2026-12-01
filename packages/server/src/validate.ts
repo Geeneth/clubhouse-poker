@@ -12,7 +12,14 @@ export type ParseResult =
   | { readonly ok: true; readonly message: ClientMessage }
   | { readonly ok: false; readonly code: ErrorCode; readonly message: string; readonly requestType?: ClientMessageType };
 
-const CLIENT_MESSAGE_TYPES: readonly ClientMessageType[] = ["createRoom", "joinRoom", "updateSettings", "startGame", "act"];
+const CLIENT_MESSAGE_TYPES: readonly ClientMessageType[] = [
+  "createRoom",
+  "joinRoom",
+  "updateSettings",
+  "startGame",
+  "act",
+  "endNight",
+];
 
 const SIMPLE_ACTIONS = ["fold", "check", "call", "allIn"] as const;
 const SIZED_ACTIONS = ["bet", "raise"] as const;
@@ -50,6 +57,9 @@ export function parseClientMessage(raw: string): ParseResult {
 
     case "startGame":
       return { ok: true, message: { type: "startGame" } };
+
+    case "endNight":
+      return { ok: true, message: { type: "endNight" } };
 
     case "joinRoom": {
       const roomCode = has(data, "roomCode") ? data.roomCode : undefined;

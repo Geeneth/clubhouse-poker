@@ -29,8 +29,8 @@ export interface LobbyPlayer {
 
 export interface Lobby {
   readonly roomCode: string;
-  /** "lobby" while waiting for the host to start, "playing" once the game has started. */
-  readonly phase: "lobby" | "playing";
+  /** "lobby" while waiting for the host to start, "playing" once the game has started, "over" once the night has ended. */
+  readonly phase: "lobby" | "playing" | "over";
   /** Players in join order. */
   readonly players: readonly LobbyPlayer[];
   readonly settings: LobbySettings;
@@ -80,7 +80,18 @@ export interface ActMessage {
   readonly action: PlayerAction;
 }
 
-export type ClientMessage = CreateRoomMessage | JoinRoomMessage | UpdateSettingsMessage | StartGameMessage | ActMessage;
+/** Host only: end the night now. Everyone gets a `gameOver` message with the final standings. */
+export interface EndNightMessage {
+  readonly type: "endNight";
+}
+
+export type ClientMessage =
+  | CreateRoomMessage
+  | JoinRoomMessage
+  | UpdateSettingsMessage
+  | StartGameMessage
+  | ActMessage
+  | EndNightMessage;
 export type ClientMessageType = ClientMessage["type"];
 
 // ---------------------------------------------------------------------------------------------
@@ -247,6 +258,8 @@ export type ErrorCode =
   | "NOT_A_PLAYER"
   /** The engine rejected the action (not your turn, not legal, wrong amount). The message is the engine's reason. */
   | "ACTION_REJECTED"
+  /** The night is over: no more hands, actions or lobby changes. */
+  | "GAME_OVER"
   /** Something went wrong on the server. Nothing changed. */
   | "INTERNAL_ERROR";
 
@@ -278,6 +291,29 @@ export interface HandResultMessage {
   readonly result: HandResultView;
 }
 
+/** One line of the final standings. */
+export interface StandingView {
+  /** 1 for the winner, then 2, 3 and so on. Every player has a different place. */
+  readonly place: number;
+  readonly playerId: string;
+  readonly nickname: string;
+  /** Chips the player finished with (0 if they busted). */
+  readonly chips: number;
+}
+
+/**
+ * Sent to everyone in the room when the night ends: when one player holds every chip (after that
+ * hand's `handResult`), or when the host ends it. No more hands start after this.
+ */
+export interface GameOverMessage {
+  readonly type: "gameOver";
+  readonly reason: "winner" | "hostEnded";
+  /** The player holding every chip when reason is "winner"; null when the host ended the night. */
+  readonly winner: string | null;
+  /** Every player, winner first. Busted players are ranked by when they busted, the most recent first. */
+  readonly standings: readonly StandingView[];
+}
+
 export type ServerMessage =
   | RoomCreatedMessage
   | JoinedMessage
@@ -285,5 +321,6 @@ export type ServerMessage =
   | TableViewMessage
   | PlayerViewMessage
   | HandResultMessage
+  | GameOverMessage
   | ErrorMessage;
 export type ServerMessageType = ServerMessage["type"];

@@ -7,6 +7,9 @@ export * from "./rooms";
 export { HEALTH_PATH, WS_PATH } from "./protocol";
 export type {
   ActMessage,
+  EndNightMessage,
+  GameOverMessage,
+  StandingView,
   CardSuit,
   CardView,
   HandCategory,
