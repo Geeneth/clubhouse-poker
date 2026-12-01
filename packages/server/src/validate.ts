@@ -9,6 +9,8 @@ export const MAX_ROOM_CODE_INPUT_LENGTH = 16;
 export const MAX_NICKNAME_INPUT_LENGTH = 100;
 /** Longest token string accepted. Tokens are 43 characters; anything much longer is not one. */
 export const MAX_TOKEN_INPUT_LENGTH = 128;
+/** Longest player id string accepted. Player ids are 36-character UUIDs. */
+export const MAX_PLAYER_ID_INPUT_LENGTH = 64;
 
 export type ParseResult =
   | { readonly ok: true; readonly message: ClientMessage }
@@ -23,6 +25,7 @@ const CLIENT_MESSAGE_TYPES: readonly ClientMessageType[] = [
   "reconnect",
   "endNight",
   "rebuy",
+  "kickPlayer",
 ];
 
 const SIMPLE_ACTIONS = ["fold", "check", "call", "allIn"] as const;
@@ -68,6 +71,14 @@ export function parseClientMessage(raw: string): ParseResult {
     case "rebuy":
       // Nothing else is read: the server rebuys for the player this connection joined as.
       return { ok: true, message: { type: "rebuy" } };
+
+    case "kickPlayer": {
+      const playerId = has(data, "playerId") ? data.playerId : undefined;
+      if (typeof playerId !== "string" || playerId.length > MAX_PLAYER_ID_INPUT_LENGTH) {
+        return bad("kickPlayer", "Pick a player to kick.");
+      }
+      return { ok: true, message: { type: "kickPlayer", playerId } };
+    }
 
     case "joinRoom": {
       const roomCode = has(data, "roomCode") ? data.roomCode : undefined;

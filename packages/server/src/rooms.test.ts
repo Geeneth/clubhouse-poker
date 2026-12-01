@@ -414,3 +414,49 @@ describe("playing a hand (CLB-57)", () => {
     expect(store.tokenOwner(undefined, hostToken)).toBeUndefined();
   });
 });
+
+describe("removing a player from the lobby (CLB-77)", () => {
+  test("removes them, keeps everyone else in join order, and returns the removed player", () => {
+    const { store, code } = roomWith(3);
+    const [p1, p2, p3] = store.getRoom(code)!.players;
+    const removed = store.removePlayer(code, p2!.id);
+    expect(removed).toEqual(p2);
+    expect(store.getRoom(code)!.players).toEqual([p1, p3]);
+  });
+
+  test("their token stops working and their nickname is free to join again as a new player", () => {
+    const { store, code } = roomWith(2);
+    const p2 = store.getRoom(code)!.players[1]!;
+    store.removePlayer(code.toLowerCase(), p2.id);
+    expect(store.tokenOwner(code, p2.token)).toBeUndefined();
+    expect(store.playerByToken(code, p2.token)).toBeUndefined();
+    const again = store.joinRoom(code, p2.nickname);
+    expect(again.playerId).not.toBe(p2.id);
+    expect(again.token).not.toBe(p2.token);
+  });
+
+  test.each([["not-a-player"], [""], [42], [null]])("an unknown id (%j) is PLAYER_NOT_FOUND and changes nothing", (id) => {
+    const { store, code } = roomWith(2);
+    const before = store.getRoom(code)!.players;
+    expectRoomError(() => store.removePlayer(code, id), "PLAYER_NOT_FOUND");
+    expectRoomError(() => store.removePlayer(code, store.getRoom(code)!.hostToken), "PLAYER_NOT_FOUND");
+    expect(store.getRoom(code)!.players).toEqual(before);
+  });
+
+  test("an unknown room is ROOM_NOT_FOUND", () => {
+    const { store, code } = roomWith(1);
+    const id = store.getRoom(code)!.players[0]!.id;
+    expectRoomError(() => store.removePlayer(code === "ZZZZ" ? "YYYY" : "ZZZZ", id), "ROOM_NOT_FOUND");
+  });
+
+  test("only in the lobby: GAME_STARTED once playing, GAME_OVER once over, and nothing changes", () => {
+    const { store, code } = roomWith(2);
+    const id = store.getRoom(code)!.players[0]!.id;
+    store.startGame(code);
+    expectRoomError(() => store.removePlayer(code, id), "GAME_STARTED");
+    expect(store.getRoom(code)!.players).toHaveLength(2);
+    store.endNight(code);
+    expectRoomError(() => store.removePlayer(code, id), "GAME_OVER");
+    expect(store.getRoom(code)!.players).toHaveLength(2);
+  });
+});

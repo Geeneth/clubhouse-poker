@@ -11,6 +11,7 @@ import { JoinLimiter } from "./join-limit";
 import {
   HEALTH_PATH,
   JOIN_RATE_LIMITED_CLOSE_CODE,
+  KICKED_CLOSE_CODE,
   REPLACED_CLOSE_CODE,
   WS_PATH,
   type ClientMessage,
@@ -311,6 +312,21 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     old.close(REPLACED_CLOSE_CODE, "Replaced by a newer connection");
   };
 
+  /**
+   * The host kicked this player (CLB-77): if their phone is connected, tell it, stop listening to it
+   * (anything it still sends is ignored) and close it. Their token is already gone from the store.
+   */
+  const disconnectKicked = (token: string): void => {
+    const ws = byToken.get(token);
+    byToken.delete(token);
+    if (ws === undefined) return;
+    const conn = connections.get(ws);
+    if (conn) conn.closing = true;
+    connections.delete(ws);
+    send(ws, { type: "kicked" });
+    ws.close(KICKED_CLOSE_CODE, "Removed from the lobby by the host");
+  };
+
   /** A connection closed. If it still held its token the player (or host) is now disconnected; the game carries on. */
   const onClose = (ws: WebSocket): void => {
     const conn = connections.get(ws);
@@ -506,6 +522,15 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         // If the night was waiting, a new hand was just dealt (and may already be over if everyone
         // was all-in from the blinds); otherwise everyone's view just shows the rebuy is in.
         return broadcastHand(conn.roomCode, outcome.dealt && store.getRoom(conn.roomCode)?.hand?.result != null);
+      }
+      case "kickPlayer": {
+        // Only the table screen that created the room (or reconnected with its host token) can kick (invariant 28).
+        if (conn.role !== "host" || conn.roomCode === null) {
+          return sendError(ws, "NOT_HOST", "Only the host can kick a player.", message.type);
+        }
+        const removed = store.removePlayer(conn.roomCode, message.playerId);
+        disconnectKicked(removed.token);
+        return broadcastLobby(conn.roomCode);
       }
       case "endNight": {
         if (conn.role !== "host" || conn.roomCode === null) {

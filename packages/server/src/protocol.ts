@@ -113,6 +113,19 @@ export interface RebuyMessage {
   readonly type: "rebuy";
 }
 
+/**
+ * Host only (CLB-77): remove a player from the lobby before the game starts. `playerId` is the id from
+ * the lobby list. The kicked player's phone gets `kicked` and is closed with KICKED_CLOSE_CODE; their
+ * token stops working (reconnecting with it fails like any bad token). Everyone else gets the new
+ * `lobby`. The kicked player may join again with the room code, as a new player with a new token.
+ * A phone sending this gets `NOT_HOST`; an id that isn't a player in the room gets `PLAYER_NOT_FOUND`;
+ * once the game has started it gets `GAME_STARTED` (kicking during a game comes later).
+ */
+export interface KickPlayerMessage {
+  readonly type: "kickPlayer";
+  readonly playerId: string;
+}
+
 export type ClientMessage =
   | CreateRoomMessage
   | JoinRoomMessage
@@ -121,7 +134,8 @@ export type ClientMessage =
   | ActMessage
   | ReconnectMessage
   | EndNightMessage
-  | RebuyMessage;
+  | RebuyMessage
+  | KickPlayerMessage;
 export type ClientMessageType = ClientMessage["type"];
 
 // ---------------------------------------------------------------------------------------------
@@ -172,6 +186,20 @@ export const REPLACED_CLOSE_CODE = 4001;
 export const JOIN_RATE_LIMITED_CLOSE_CODE = 4002;
 
 /**
+ * WebSocket close code sent to a phone the host kicked from the lobby (CLB-77), right after `kicked`.
+ * Clients should not reconnect on this: their token no longer works. They can join again as a new player.
+ */
+export const KICKED_CLOSE_CODE = 4003;
+
+/**
+ * Sent to a phone the host kicked from the lobby (CLB-77). The server then closes the connection with
+ * KICKED_CLOSE_CODE and ignores anything else it sends.
+ */
+export interface KickedMessage {
+  readonly type: "kicked";
+}
+
+/**
  * Sent to the older connection when the same token connects again; the server then closes it with
  * REPLACED_CLOSE_CODE and ignores anything else it sends. Clients should not reconnect on this.
  */
@@ -179,7 +207,7 @@ export interface ReplacedMessage {
   readonly type: "replaced";
 }
 
-/** Sent to every connection in the room after any lobby change (create, join, settings, start). */
+/** Sent to every connection in the room after any lobby change (create, join, kick, settings, start). */
 export interface LobbyMessage {
   readonly type: "lobby";
   readonly lobby: Lobby;
@@ -361,6 +389,8 @@ export type ErrorCode =
   | "TURN_OVER"
   /** The rebuy was rejected: the player isn't busted, has already rebought or already has a rebuy in. */
   | "REBUY_NOT_ALLOWED"
+  /** The kick was rejected: that id isn't a player in this room (the host's table screen is not a player). */
+  | "PLAYER_NOT_FOUND"
   /**
    * Too many failed joins (wrong room code, or a room that has started or ended) from this IP address
    * in the last minute (CLB-73). The join wasn't tried, and the server closes the connection with
@@ -435,6 +465,7 @@ export type ServerMessage =
   | JoinedMessage
   | ReconnectedMessage
   | ReplacedMessage
+  | KickedMessage
   | LobbyMessage
   | TableViewMessage
   | PlayerViewMessage

@@ -181,7 +181,8 @@ export type RoomErrorReason =
   | "NO_GAME"
   | "GAME_OVER"
   | "TURN_OVER"
-  | "REBUY_NOT_ALLOWED";
+  | "REBUY_NOT_ALLOWED"
+  | "PLAYER_NOT_FOUND";
 
 export class RoomError extends Error {
   readonly reason: RoomErrorReason;
@@ -396,6 +397,26 @@ export class RoomStore {
     const player: RoomPlayer = { id: randomUUID(), nickname: name, token: newToken() };
     room.players.push(player);
     return { playerId: player.id, nickname: player.nickname, token: player.token };
+  }
+
+  /**
+   * Remove a player from a room's lobby (CLB-77; CLB-79's lobby seat timeout removes players the same
+   * way). Afterwards their token no longer works and their nickname is free; they can join again as a
+   * new player. Lobby only: throws GAME_STARTED or GAME_OVER otherwise, and PLAYER_NOT_FOUND if the id
+   * isn't one of the room's players. Nothing changes when it throws. Returns the removed player
+   * (with their token, so the caller can find and close their connection). Checking that the caller is
+   * allowed to remove players is the connection layer's job.
+   */
+  removePlayer(code: unknown, playerId: unknown): RoomPlayer {
+    const room = this.requireRoom(code);
+    if (room.phase === "over") throw new RoomError("GAME_OVER", "This night is over.");
+    if (room.phase !== "lobby") {
+      throw new RoomError("GAME_STARTED", "Players can only be removed from the lobby, before the game starts.");
+    }
+    const i = typeof playerId === "string" ? room.players.findIndex((p) => p.id === playerId) : -1;
+    if (i === -1) throw new RoomError("PLAYER_NOT_FOUND", "That player isn't in this room.");
+    const [removed] = room.players.splice(i, 1);
+    return { ...removed! };
   }
 
   /**
