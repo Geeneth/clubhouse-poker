@@ -8,6 +8,7 @@ import { TableError } from "@clubhouse/engine";
 import { RoomError, RoomStore, type GameOver, type Room, type RoomErrorReason, type RoomSettings } from "./rooms";
 import {
   HEALTH_PATH,
+  REPLACED_CLOSE_CODE,
   WS_PATH,
   type ClientMessage,
   type ClientMessageType,
@@ -66,8 +67,13 @@ interface Connection {
   /** "host" if this connection created the room, "player" if it joined it, null if neither yet. */
   role: "host" | "player" | null;
   roomCode: string | null;
-  /** The secret token this connection got when it joined (players only). Identifies who acts. */
+  /**
+   * The secret token this connection holds: the host token for the table screen, the player's token
+   * for a phone. Identifies who acts. Null until the connection creates, joins or reconnects to a room.
+   */
   token: string | null;
+  /** Set once a newer connection with the same token took over. Everything it sends is ignored. */
+  replaced: boolean;
 }
 
 /** Build the lobby every client sees from an allow-list of fields. Never includes tokens. */
@@ -90,6 +96,19 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   const connections = new Map<WebSocket, Connection>();
   /** The pending next-hand timer of each room, by room code. At most one per room. */
   const nextHandTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** The live connection holding each token (host and player tokens). At most one per token. */
+  const byToken = new Map<string, WebSocket>();
+
+  /** Ids of the room's players whose phone is connected right now. */
+  const connectedIds = (roomCode: string): Set<string> => {
+    const ids = new Set<string>();
+    for (const conn of connections.values()) {
+      if (conn.roomCode !== roomCode || conn.role !== "player") continue;
+      const player = store.playerByToken(roomCode, conn.token);
+      if (player) ids.add(player.id);
+    }
+    return ids;
+  };
 
   const clearNextHand = (roomCode: string): void => {
     const timer = nextHandTimers.get(roomCode);
@@ -114,21 +133,26 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     }
   };
 
+  /** Send one connection its own view of the room's hand: the table view to the host, a player's own view to a phone. */
+  const sendView = (ws: WebSocket, conn: Connection, room: Room, connected: ReadonlySet<string>): void => {
+    if (conn.role === "host") {
+      const table = tableView(room, connected);
+      if (table) send(ws, { type: "tableView", view: table });
+    } else if (conn.role === "player") {
+      const player = store.playerByToken(room.code, conn.token);
+      const view = player ? playerView(room, player.id, connected) : null;
+      if (view) send(ws, { type: "playerView", view });
+    }
+  };
+
   /** Send every connection in the room its own view of the hand, then the result if the hand just ended. */
   const broadcastHand = (roomCode: string, withResult: boolean): void => {
     const room = store.getRoom(roomCode);
     if (!room || !room.hand) return;
-    const table = tableView(room);
+    const connected = connectedIds(room.code);
     const result = withResult ? handResultView(room.hand) : null;
     for (const [ws, conn] of connections) {
-      if (conn.roomCode !== room.code) continue;
-      if (conn.role === "host") {
-        if (table) send(ws, { type: "tableView", view: table });
-      } else if (conn.role === "player") {
-        const player = store.playerByToken(room.code, conn.token);
-        const view = player ? playerView(room, player.id) : null;
-        if (view) send(ws, { type: "playerView", view });
-      }
+      if (conn.roomCode === room.code) sendView(ws, conn, room, connected);
     }
     if (result) {
       const message: ServerMessage = { type: "handResult", result };
@@ -138,15 +162,75 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   };
 
   /** Tell everyone in the room the night is over, with the final standings. */
+  const gameOverMessage = (over: GameOver): ServerMessage => ({
+    type: "gameOver",
+    reason: over.reason,
+    winner: over.winner,
+    standings: over.standings.map((s) => ({ place: s.place, playerId: s.playerId, nickname: s.nickname, chips: s.chips })),
+  });
+
   const broadcastGameOver = (roomCode: string, over: GameOver): void => {
     broadcastLobby(roomCode);
-    const message: ServerMessage = {
-      type: "gameOver",
-      reason: over.reason,
-      winner: over.winner,
-      standings: over.standings.map((s) => ({ place: s.place, playerId: s.playerId, nickname: s.nickname, chips: s.chips })),
-    };
+    const message = gameOverMessage(over);
     for (const [ws, conn] of connections) if (conn.roomCode === roomCode) send(ws, message);
+  };
+
+  /** Hand this connection's token over to a newer connection: tell the old one, stop listening to it and close it. */
+  const replace = (old: WebSocket): void => {
+    const oldConn = connections.get(old);
+    if (oldConn) oldConn.replaced = true;
+    connections.delete(old);
+    send(old, { type: "replaced" });
+    old.close(REPLACED_CLOSE_CODE, "Replaced by a newer connection");
+  };
+
+  /** A connection closed. If it still held its token the player (or host) is now disconnected; the game carries on. */
+  const onClose = (ws: WebSocket): void => {
+    const conn = connections.get(ws);
+    connections.delete(ws);
+    if (!conn || conn.token === null || byToken.get(conn.token) !== ws) return;
+    byToken.delete(conn.token);
+    // Nothing in the game changes (invariant 26); everyone's table view just shows the player as disconnected.
+    if (conn.role === "player" && conn.roomCode !== null && store.getRoom(conn.roomCode)?.phase === "playing") {
+      broadcastHand(conn.roomCode, false);
+    }
+  };
+
+  /** Give the connection its seat back from its secret token, then send it everything its screen shows now. */
+  const reconnect = (ws: WebSocket, conn: Connection, roomCode: string, token: string): void => {
+    const owner = store.tokenOwner(roomCode, token);
+    const room = owner ? store.getRoom(roomCode) : undefined;
+    if (!owner || !room) {
+      // The same answer for an unknown room and a wrong token, so a guess learns nothing.
+      return sendError(ws, "RECONNECT_FAILED", "Couldn't get back into that game. Check the code or join again.", "reconnect");
+    }
+    const old = byToken.get(token);
+    if (old !== undefined && old !== ws) replace(old);
+    conn.role = owner.role;
+    conn.roomCode = room.code;
+    conn.token = token;
+    byToken.set(token, ws);
+    send(
+      ws,
+      owner.role === "host"
+        ? { type: "reconnected", roomCode: room.code, role: "host" }
+        : {
+            type: "reconnected",
+            roomCode: room.code,
+            role: "player",
+            playerId: owner.player.id,
+            nickname: owner.player.nickname,
+          },
+    );
+    send(ws, { type: "lobby", lobby: lobbyView(room) });
+    if (room.hand) {
+      // A player coming back changes everyone's table view (they show as connected again).
+      if (owner.role === "player" && room.phase === "playing") broadcastHand(room.code, false);
+      else sendView(ws, conn, room, connectedIds(room.code));
+      const result = handResultView(room.hand);
+      if (result) send(ws, { type: "handResult", result });
+    }
+    if (room.gameOver) send(ws, gameOverMessage(room.gameOver));
   };
 
   /** After a hand ends, wait nextHandDelayMs, then deal the next hand or, if the game is over, end the night. */
@@ -173,9 +257,12 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
           return sendError(ws, "ALREADY_IN_ROOM", "This screen is already in a room.", message.type);
         }
         const roomCode = store.createRoom();
+        const hostToken = store.getRoom(roomCode)!.hostToken;
         conn.role = "host";
         conn.roomCode = roomCode;
-        send(ws, { type: "roomCreated", roomCode });
+        conn.token = hostToken;
+        byToken.set(hostToken, ws);
+        send(ws, { type: "roomCreated", roomCode, hostToken });
         return broadcastLobby(roomCode);
       }
       case "joinRoom": {
@@ -187,6 +274,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         conn.role = "player";
         conn.roomCode = room.code;
         conn.token = joined.token;
+        byToken.set(joined.token, ws);
         send(ws, {
           type: "joined",
           roomCode: room.code,
@@ -222,6 +310,12 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         if (!outcome.ok) return sendError(ws, "ACTION_REJECTED", outcome.reason, message.type);
         return broadcastHand(conn.roomCode, outcome.live.result !== null);
       }
+      case "reconnect": {
+        if (conn.roomCode !== null) {
+          return sendError(ws, "ALREADY_IN_ROOM", "This device is already in a room.", message.type);
+        }
+        return reconnect(ws, conn, message.roomCode, message.token);
+      }
       case "endNight": {
         if (conn.role !== "host" || conn.roomCode === null) {
           return sendError(ws, "NOT_HOST", "Only the host can end the night.", message.type);
@@ -234,6 +328,8 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   };
 
   const onMessage = (ws: WebSocket, conn: Connection, data: RawData, isBinary: boolean): void => {
+    // A connection that a newer one took over is ignored completely.
+    if (conn.replaced) return;
     if (isBinary) return sendError(ws, "BAD_JSON", "Messages must be JSON text.");
     const parsed = parseClientMessage(data.toString());
     if (!parsed.ok) return sendError(ws, parsed.code, parsed.message, parsed.requestType);
@@ -261,12 +357,12 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
 
   const wss = new WebSocketServer({ server: http, path: WS_PATH, maxPayload: MAX_MESSAGE_BYTES });
   wss.on("connection", (ws) => {
-    const conn: Connection = { role: null, roomCode: null, token: null };
+    const conn: Connection = { role: null, roomCode: null, token: null, replaced: false };
     connections.set(ws, conn);
     ws.on("message", (data, isBinary) => onMessage(ws, conn, data, isBinary));
-    // The player stays in the room when their connection closes (reconnecting is CLB-59).
-    ws.on("close", () => connections.delete(ws));
-    ws.on("error", () => connections.delete(ws));
+    // The player keeps their seat when their connection closes, and can come back with `reconnect`.
+    ws.on("close", () => onClose(ws));
+    ws.on("error", () => onClose(ws));
   });
 
   return new Promise((resolve, reject) => {
@@ -282,6 +378,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
             nextHandTimers.clear();
             for (const ws of wss.clients) ws.terminate();
             connections.clear();
+            byToken.clear();
             wss.close();
             http.close((err) => (err ? fail(err) : done()));
           }),

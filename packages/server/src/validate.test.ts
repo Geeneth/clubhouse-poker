@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { MAX_NICKNAME_INPUT_LENGTH, MAX_ROOM_CODE_INPUT_LENGTH, parseClientMessage } from "./validate";
+import { MAX_NICKNAME_INPUT_LENGTH, MAX_ROOM_CODE_INPUT_LENGTH, MAX_TOKEN_INPUT_LENGTH, parseClientMessage } from "./validate";
 
 describe("parseClientMessage", () => {
   test("accepts each client message and keeps only known fields", () => {
@@ -91,5 +91,24 @@ describe("parseClientMessage: act", () => {
     ['{"type":"act","action":{"type":"raise","amount":"100"}}'],
   ])("rejects %s", (raw) => {
     expect(parseClientMessage(raw)).toMatchObject({ ok: false, code: "BAD_MESSAGE", requestType: "act" });
+  });
+
+  test("accepts a reconnect with a room code and token, keeping only those (CLB-59)", () => {
+    expect(parseClientMessage('{"type":"reconnect","roomCode":"abcd","token":"t0k","playerId":"x","role":"host"}')).toEqual({
+      ok: true,
+      message: { type: "reconnect", roomCode: "abcd", token: "t0k" },
+    });
+  });
+
+  test.each([
+    ['{"type":"reconnect","token":"t"}'],
+    ['{"type":"reconnect","roomCode":"ABCD"}'],
+    ['{"type":"reconnect","roomCode":1,"token":"t"}'],
+    ['{"type":"reconnect","roomCode":"ABCD","token":null}'],
+    ['{"type":"reconnect","roomCode":"ABCD","token":["t"]}'],
+    [JSON.stringify({ type: "reconnect", roomCode: "ABCD", token: "t".repeat(MAX_TOKEN_INPUT_LENGTH + 1) })],
+    [JSON.stringify({ type: "reconnect", roomCode: "A".repeat(MAX_ROOM_CODE_INPUT_LENGTH + 1), token: "t" })],
+  ])("rejects %s", (raw) => {
+    expect(parseClientMessage(raw)).toMatchObject({ ok: false, code: "BAD_MESSAGE", requestType: "reconnect" });
   });
 });

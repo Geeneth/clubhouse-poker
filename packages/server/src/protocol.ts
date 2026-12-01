@@ -80,6 +80,21 @@ export interface ActMessage {
   readonly action: PlayerAction;
 }
 
+/**
+ * Table screen or phone: come back after the connection dropped (CLB-59). Send the room code and
+ * the secret token from `roomCreated` (host) or `joined` (player). On success the server replies
+ * `reconnected`, then `lobby`, then the current view (`tableView` or `playerView`) if a hand has
+ * been dealt, the `handResult` if that hand is over and `gameOver` if the night is over. A wrong
+ * token or room code gets a `RECONNECT_FAILED` error that says nothing about the room.
+ * If the token is already connected elsewhere, the newer connection takes over and the older one
+ * gets `replaced` and is closed.
+ */
+export interface ReconnectMessage {
+  readonly type: "reconnect";
+  readonly roomCode: string;
+  readonly token: string;
+}
+
 /** Host only: end the night now. Everyone gets a `gameOver` message with the final standings. */
 export interface EndNightMessage {
   readonly type: "endNight";
@@ -91,6 +106,7 @@ export type ClientMessage =
   | UpdateSettingsMessage
   | StartGameMessage
   | ActMessage
+  | ReconnectMessage
   | EndNightMessage;
 export type ClientMessageType = ClientMessage["type"];
 
@@ -98,10 +114,15 @@ export type ClientMessageType = ClientMessage["type"];
 // Server to client
 // ---------------------------------------------------------------------------------------------
 
-/** Sent only to the connection that created the room (followed by a `lobby` message). */
+/**
+ * Sent only to the connection that created the room (followed by a `lobby` message).
+ * `hostToken` is the host's secret for reconnecting the table screen: keep it on this device and
+ * never show it.
+ */
 export interface RoomCreatedMessage {
   readonly type: "roomCreated";
   readonly roomCode: string;
+  readonly hostToken: string;
 }
 
 /**
@@ -114,6 +135,28 @@ export interface JoinedMessage {
   readonly playerId: string;
   readonly nickname: string;
   readonly token: string;
+}
+
+/** Sent only to the connection that reconnected, before its lobby and view. */
+export type ReconnectedMessage =
+  | { readonly type: "reconnected"; readonly roomCode: string; readonly role: "host" }
+  | {
+      readonly type: "reconnected";
+      readonly roomCode: string;
+      readonly role: "player";
+      readonly playerId: string;
+      readonly nickname: string;
+    };
+
+/** WebSocket close code sent to a connection that another connection with the same token took over. */
+export const REPLACED_CLOSE_CODE = 4001;
+
+/**
+ * Sent to the older connection when the same token connects again; the server then closes it with
+ * REPLACED_CLOSE_CODE and ignores anything else it sends. Clients should not reconnect on this.
+ */
+export interface ReplacedMessage {
+  readonly type: "replaced";
 }
 
 /** Sent to every connection in the room after any lobby change (create, join, settings, start). */
@@ -147,6 +190,8 @@ export interface TablePlayerView {
   /** Chips bet on the current street. */
   readonly bet: number;
   readonly status: "active" | "allIn" | "folded" | "out";
+  /** False while the player's phone is disconnected. The game goes on without waiting for them. */
+  readonly connected: boolean;
 }
 
 /** What the table screen sees, and the public part of every player's view. */
@@ -258,6 +303,8 @@ export type ErrorCode =
   | "NOT_A_PLAYER"
   /** The engine rejected the action (not your turn, not legal, wrong amount). The message is the engine's reason. */
   | "ACTION_REJECTED"
+  /** Reconnecting failed: the room code or token is wrong. Says nothing about whether the room exists. */
+  | "RECONNECT_FAILED"
   /** The night is over: no more hands, actions or lobby changes. */
   | "GAME_OVER"
   /** Something went wrong on the server. Nothing changed. */
@@ -317,6 +364,8 @@ export interface GameOverMessage {
 export type ServerMessage =
   | RoomCreatedMessage
   | JoinedMessage
+  | ReconnectedMessage
+  | ReplacedMessage
   | LobbyMessage
   | TableViewMessage
   | PlayerViewMessage

@@ -1,6 +1,6 @@
 // Rooms and lobby: an in-memory room store. No sockets and no timers (CLB-55).
 // Game rules (player counts, valid stacks) stay in the engine; starting a game calls createTable.
-import { randomBytes, randomInt as cryptoRandomInt, randomUUID } from "node:crypto";
+import { randomBytes, randomInt as cryptoRandomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   createTable,
   MAX_STACK,
@@ -88,6 +88,8 @@ export interface NextHandOutcome {
 
 export interface Room {
   readonly code: string;
+  /** The host's secret, for the table screen to reconnect. Never send it to anyone but the host. */
+  readonly hostToken: string;
   readonly phase: RoomPhase;
   readonly settings: RoomSettings;
   /** Players in join order. */
@@ -143,6 +145,19 @@ export interface RoomStoreOptions {
   readonly shuffleRandomInt?: EngineRandomInt;
 }
 
+/** Who a secret token belongs to in a room: the host (table screen) or one of the players. */
+export type TokenOwner = { readonly role: "host" } | { readonly role: "player"; readonly player: RoomPlayer };
+
+/** A fresh secret token: 32 random bytes, base64url. */
+const newToken = (): string => randomBytes(32).toString("base64url");
+
+/** Compare two secrets without leaking, through timing, how much of them matched. */
+const sameSecret = (a: string, b: string): boolean => {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+
 /** Room codes are typed by players, so accept any case and surrounding spaces. */
 export const normalizeRoomCode = (code: string): string => code.trim().toUpperCase();
 
@@ -163,6 +178,7 @@ interface Bust {
 
 interface MutableRoom {
   code: string;
+  hostToken: string;
   phase: RoomPhase;
   settings: RoomSettings;
   players: RoomPlayer[];
@@ -224,6 +240,7 @@ export class RoomStore {
       if (!this.rooms.has(code)) {
         this.rooms.set(code, {
           code,
+          hostToken: newToken(),
           phase: "lobby",
           settings: DEFAULT_SETTINGS,
           players: [],
@@ -244,6 +261,7 @@ export class RoomStore {
     if (!room) return undefined;
     return {
       code: room.code,
+      hostToken: room.hostToken,
       phase: room.phase,
       settings: { ...room.settings },
       players: room.players.map((p) => ({ ...p })),
@@ -277,7 +295,7 @@ export class RoomStore {
     if (room.players.some((p) => p.nickname.toLowerCase() === lower)) {
       throw new RoomError("NICKNAME_TAKEN", `"${name}" is already taken in this room. Pick another nickname.`);
     }
-    const player: RoomPlayer = { id: randomUUID(), nickname: name, token: randomBytes(32).toString("base64url") };
+    const player: RoomPlayer = { id: randomUUID(), nickname: name, token: newToken() };
     room.players.push(player);
     return { playerId: player.id, nickname: player.nickname, token: player.token };
   }
@@ -353,6 +371,20 @@ export class RoomStore {
     const room = typeof code === "string" ? this.rooms.get(normalizeRoomCode(code)) : undefined;
     const player = room?.players.find((p) => p.token === token);
     return player ? { ...player } : undefined;
+  }
+
+  /**
+   * Who holds this secret token in the room: the host, a player, or undefined if the room doesn't
+   * exist or the token isn't one of its tokens. Callers must treat both undefined cases the same,
+   * so a bad token never reveals whether a room exists. Server use only.
+   */
+  tokenOwner(code: unknown, token: unknown): TokenOwner | undefined {
+    if (typeof token !== "string" || token === "") return undefined;
+    const room = typeof code === "string" ? this.rooms.get(normalizeRoomCode(code)) : undefined;
+    if (!room) return undefined;
+    if (sameSecret(room.hostToken, token)) return { role: "host" };
+    const player = room.players.find((p) => sameSecret(p.token, token));
+    return player ? { role: "player", player: { ...player } } : undefined;
   }
 
   /**

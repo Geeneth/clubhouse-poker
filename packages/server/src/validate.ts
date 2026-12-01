@@ -7,6 +7,8 @@ import type { ClientMessage, ClientMessageType, ErrorCode, LobbySettings, Player
 export const MAX_ROOM_CODE_INPUT_LENGTH = 16;
 /** Longest nickname string accepted before trimming. The room store then limits it to 20 characters. */
 export const MAX_NICKNAME_INPUT_LENGTH = 100;
+/** Longest token string accepted. Tokens are 43 characters; anything much longer is not one. */
+export const MAX_TOKEN_INPUT_LENGTH = 128;
 
 export type ParseResult =
   | { readonly ok: true; readonly message: ClientMessage }
@@ -18,6 +20,7 @@ const CLIENT_MESSAGE_TYPES: readonly ClientMessageType[] = [
   "updateSettings",
   "startGame",
   "act",
+  "reconnect",
   "endNight",
 ];
 
@@ -71,6 +74,18 @@ export function parseClientMessage(raw: string): ParseResult {
         return bad("joinRoom", "Enter a nickname.");
       }
       return { ok: true, message: { type: "joinRoom", roomCode, nickname } };
+    }
+
+    case "reconnect": {
+      const roomCode = has(data, "roomCode") ? data.roomCode : undefined;
+      const token = has(data, "token") ? data.token : undefined;
+      if (typeof roomCode !== "string" || roomCode.length > MAX_ROOM_CODE_INPUT_LENGTH) {
+        return bad("reconnect", "Enter a room code.");
+      }
+      if (typeof token !== "string" || token.length > MAX_TOKEN_INPUT_LENGTH) {
+        return bad("reconnect", "A reconnect needs a token.");
+      }
+      return { ok: true, message: { type: "reconnect", roomCode, token } };
     }
 
     case "act": {

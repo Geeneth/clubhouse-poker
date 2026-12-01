@@ -367,4 +367,26 @@ describe("playing a hand (CLB-57)", () => {
     const other = store.createRoom();
     expect(store.playerByToken(other, ada.token)).toBeUndefined();
   });
+
+  test("tokenOwner tells the host's token from a player's, and knows nothing else (CLB-59)", () => {
+    const { store, code, ada, bob } = started();
+    const hostToken = store.getRoom(code)!.hostToken;
+    expect(hostToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(hostToken).not.toBe(ada.token);
+    expect(store.tokenOwner(code, hostToken)).toEqual({ role: "host" });
+    expect(store.tokenOwner(code.toLowerCase(), ada.token)).toEqual({
+      role: "player",
+      player: { id: ada.playerId, nickname: ada.nickname, token: ada.token },
+    });
+    expect(store.tokenOwner(code, bob.token)).toMatchObject({ role: "player", player: { id: bob.playerId } });
+    for (const bad of ["nope", "", null, 42, ada.playerId, ada.token + "x", ada.token.slice(1)]) {
+      expect(store.tokenOwner(code, bad)).toBeUndefined();
+    }
+    const other = store.createRoom();
+    expect(store.getRoom(other)!.hostToken).not.toBe(hostToken);
+    expect(store.tokenOwner(other, ada.token)).toBeUndefined();
+    expect(store.tokenOwner(other, hostToken)).toBeUndefined();
+    expect(store.tokenOwner("ZZZZ" === code ? "YYYY" : "ZZZZ", hostToken)).toBeUndefined();
+    expect(store.tokenOwner(undefined, hostToken)).toBeUndefined();
+  });
 });
