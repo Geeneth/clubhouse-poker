@@ -5,7 +5,7 @@ import { WebSocket } from "ws";
 import { seededRandomInt } from "@clubhouse/engine";
 import { RoomStore } from "./rooms";
 import type { ClientMessage, ServerMessage } from "./protocol";
-import { ROOM_EXPIRY_MS, startServer, type Clock, type RunningServer } from "./server";
+import { EMPTY_LOBBY_EXPIRY_MS, ROOM_EXPIRY_MS, startServer, type Clock, type RunningServer } from "./server";
 
 type Msg<T extends ServerMessage["type"]> = Extract<ServerMessage, { type: T }>;
 
@@ -158,11 +158,14 @@ async function lobby(nicknames: string[]) {
   return { clock, store, roomCode, hostToken, host, phones };
 }
 
-/** Close every connection to the room and wait until the server has scheduled the room's deletion. */
-async function everyoneLeaves(clock: FakeClock, conns: Client[]): Promise<void> {
-  const before = clock.waitingFor(ROOM_EXPIRY_MS);
+/**
+ * Close every connection to the room and wait until the server has scheduled the room's deletion,
+ * after `ms` (an hour, or 5 minutes for a lobby with no players: CLB-74).
+ */
+async function everyoneLeaves(clock: FakeClock, conns: Client[], ms = ROOM_EXPIRY_MS): Promise<void> {
+  const before = clock.waitingFor(ms);
   for (const c of conns) await c.close();
-  await eventually(() => clock.waitingFor(ROOM_EXPIRY_MS) === before + 1);
+  await eventually(() => clock.waitingFor(ms) === before + 1);
 }
 
 /** Send a message from a fresh connection and return the server's error for it. */
@@ -263,10 +266,10 @@ describe("room expiry", () => {
     expect(store.getRoom(roomCode)).toBeDefined();
   });
 
-  test("a new player joining within the hour cancels the deletion", async () => {
+  test("a new player joining before an empty lobby's deletion cancels it", async () => {
     const { clock, store, roomCode, host } = await lobby([]);
-    await everyoneLeaves(clock, [host]);
-    clock.advance(10 * 60_000);
+    await everyoneLeaves(clock, [host], EMPTY_LOBBY_EXPIRY_MS);
+    clock.advance(EMPTY_LOBBY_EXPIRY_MS - 60_000);
     const phone = await connect();
     phone.send({ type: "joinRoom", roomCode, nickname: "Late" });
     await phone.until((c) => c.last("joined") !== undefined);
@@ -276,10 +279,10 @@ describe("room expiry", () => {
 
   test("a failed reconnect doesn't keep the room alive", async () => {
     const { clock, store, roomCode, host } = await lobby([]);
-    await everyoneLeaves(clock, [host]);
+    await everyoneLeaves(clock, [host], EMPTY_LOBBY_EXPIRY_MS);
     const stranger = await errorFor({ type: "reconnect", roomCode, token: "not-a-real-token" });
     expect(stranger.code).toBe("RECONNECT_FAILED");
-    clock.advance(HOUR);
+    clock.advance(EMPTY_LOBBY_EXPIRY_MS);
     expect(store.getRoom(roomCode)).toBeUndefined();
   });
 
@@ -308,7 +311,7 @@ describe("room expiry", () => {
     other.send({ type: "createRoom" });
     await other.until((c) => c.last("roomCreated") !== undefined);
     const otherCode = other.last("roomCreated")!.roomCode;
-    await everyoneLeaves(clock, [host]);
+    await everyoneLeaves(clock, [host], EMPTY_LOBBY_EXPIRY_MS);
     clock.advance(HOUR);
     expect(store.getRoom(roomCode)).toBeUndefined();
     expect(store.getRoom(otherCode)).toBeDefined();
