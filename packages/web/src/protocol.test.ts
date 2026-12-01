@@ -9,7 +9,7 @@ test("the web app can import the shared protocol", () => {
     lobby: {
       roomCode: "ABCD",
       phase: "lobby",
-      players: [{ id: "p1", nickname: "Ada" }],
+      players: [{ id: "p1", nickname: "Ada", connected: true }],
       settings: { startingStack: 1000, blindSpeed: "normal", turnTimerSeconds: 30 },
     },
   };

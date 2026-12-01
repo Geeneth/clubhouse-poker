@@ -36,6 +36,12 @@ export const ROOM_EXPIRY_MS = 60 * 60 * 1000;
  * Rooms with players keep ROOM_EXPIRY_MS.
  */
 export const EMPTY_LOBBY_EXPIRY_MS = 5 * 60 * 1000;
+/**
+ * How long a player can be disconnected in the lobby, before the game starts, before they lose their
+ * seat, in ms (CLB-79). Long enough that a phone's screen sleeping briefly doesn't drop them. Once the
+ * game has started a disconnected player always keeps their seat (invariant 26).
+ */
+export const LOBBY_SEAT_TIMEOUT_MS = 60 * 1000;
 /** Most rooms that can be open at once that were created from one IP address (CLB-74). */
 export const MAX_OPEN_ROOMS_PER_IP = 3;
 
@@ -89,6 +95,8 @@ export interface StartServerOptions {
   readonly roomExpiryMs?: number;
   /** Milliseconds a lobby with no players lives after its last connection closes. Defaults to EMPTY_LOBBY_EXPIRY_MS. */
   readonly emptyLobbyExpiryMs?: number;
+  /** Milliseconds a player can be disconnected in the lobby before losing their seat. Defaults to LOBBY_SEAT_TIMEOUT_MS. */
+  readonly lobbySeatTimeoutMs?: number;
   /** Most open rooms created from one IP address. Defaults to MAX_OPEN_ROOMS_PER_IP. */
   readonly maxOpenRoomsPerIp?: number;
   /**
@@ -134,12 +142,15 @@ interface Connection {
  */
 const COUNTED_JOIN_FAILURES: ReadonlySet<RoomErrorReason> = new Set(["ROOM_NOT_FOUND", "GAME_STARTED", "GAME_OVER"]);
 
-/** Build the lobby every client sees from an allow-list of fields. Never includes tokens. */
-export function lobbyView(room: Room): Lobby {
+/**
+ * Build the lobby every client sees from an allow-list of fields. Never includes tokens.
+ * `connected` holds the ids of the players whose phone is connected right now.
+ */
+export function lobbyView(room: Room, connected: ReadonlySet<string>): Lobby {
   return {
     roomCode: room.code,
     phase: room.phase,
-    players: room.players.map((p) => ({ id: p.id, nickname: p.nickname })),
+    players: room.players.map((p) => ({ id: p.id, nickname: p.nickname, connected: connected.has(p.id) })),
     settings: {
       startingStack: room.settings.startingStack,
       blindSpeed: room.settings.blindSpeed,
@@ -154,6 +165,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   const nextHandDelayMs = options.nextHandDelayMs ?? NEXT_HAND_DELAY_MS;
   const roomExpiryMs = options.roomExpiryMs ?? ROOM_EXPIRY_MS;
   const emptyLobbyExpiryMs = options.emptyLobbyExpiryMs ?? EMPTY_LOBBY_EXPIRY_MS;
+  const lobbySeatTimeoutMs = options.lobbySeatTimeoutMs ?? LOBBY_SEAT_TIMEOUT_MS;
   const maxOpenRoomsPerIp = options.maxOpenRoomsPerIp ?? MAX_OPEN_ROOMS_PER_IP;
   const trustProxy = options.trustProxy ?? false;
   const proxyHops = options.proxyHops ?? 1;
@@ -165,6 +177,11 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   const turnTimers = new Map<string, { readonly turnId: number; readonly handle: unknown }>();
   /** The pending deletion of each room with no connections left, by room code (CLB-64). */
   const expiryTimers = new Map<string, unknown>();
+  /**
+   * The pending seat removal of each player disconnected in the lobby (CLB-79), by player token,
+   * with the room it belongs to. At most one per player.
+   */
+  const seatTimers = new Map<string, { readonly roomCode: string; readonly handle: unknown }>();
   /** The live connection holding each token (host and player tokens). At most one per token. */
   const byToken = new Map<string, WebSocket>();
   /** The codes of the open rooms each IP address created (CLB-74). A code leaves when its room is deleted. */
@@ -221,6 +238,22 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     expiryTimers.delete(roomCode);
   };
 
+  /** Cancel a player's lobby seat countdown, if one is running: they came back, or it no longer applies. */
+  const cancelSeatTimer = (token: string): void => {
+    const timer = seatTimers.get(token);
+    if (timer !== undefined) clock.clearTimeout(timer.handle);
+    seatTimers.delete(token);
+  };
+
+  /** Cancel every lobby seat countdown in the room: the game started, the night ended or the room is gone. */
+  const cancelSeatTimers = (roomCode: string): void => {
+    for (const [token, timer] of seatTimers) {
+      if (timer.roomCode !== roomCode) continue;
+      clock.clearTimeout(timer.handle);
+      seatTimers.delete(token);
+    }
+  };
+
   /**
    * If nobody (table screen or phone) is connected to the room any more, delete it after roomExpiryMs,
    * or after emptyLobbyExpiryMs if it's a lobby with no players in it (CLB-74). On deletion every timer
@@ -236,6 +269,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
       expiryTimers.delete(roomCode);
       clearNextHand(roomCode);
       clearTurnTimer(roomCode);
+      cancelSeatTimers(roomCode);
       store.deleteRoom(roomCode);
       forgetRoom(roomCode);
     }, emptyLobby ? emptyLobbyExpiryMs : roomExpiryMs);
@@ -253,7 +287,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   const broadcastLobby = (roomCode: string): void => {
     const room = store.getRoom(roomCode);
     if (!room) return;
-    const message: ServerMessage = { type: "lobby", lobby: lobbyView(room) };
+    const message: ServerMessage = { type: "lobby", lobby: lobbyView(room, connectedIds(room.code)) };
     for (const [ws, conn] of connections) {
       if (conn.roomCode === room.code) send(ws, message);
     }
@@ -327,6 +361,30 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     ws.close(KICKED_CLOSE_CODE, "Removed from the lobby by the host");
   };
 
+  /**
+   * A player's phone disconnected in the lobby (CLB-79): if it doesn't come back within
+   * lobbySeatTimeoutMs, remove them the way a kick does (their token stops working), tell everyone,
+   * and let the room expire if that left it empty with nobody connected.
+   */
+  const startSeatTimer = (roomCode: string, token: string): void => {
+    cancelSeatTimer(token);
+    const handle = clock.setTimeout(() => {
+      seatTimers.delete(token);
+      try {
+        const room = store.getRoom(roomCode);
+        const player = store.playerByToken(roomCode, token);
+        // Only still-disconnected players in a room that's still in the lobby lose their seat.
+        if (!room || room.phase !== "lobby" || !player || byToken.has(token)) return;
+        store.removePlayer(roomCode, player.id);
+        broadcastLobby(roomCode);
+        expireIfEmpty(roomCode);
+      } catch (e) {
+        console.error("Unexpected error removing a disconnected lobby player:", e);
+      }
+    }, lobbySeatTimeoutMs);
+    seatTimers.set(token, { roomCode, handle });
+  };
+
   /** A connection closed. If it still held its token the player (or host) is now disconnected; the game carries on. */
   const onClose = (ws: WebSocket): void => {
     const conn = connections.get(ws);
@@ -334,6 +392,12 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     if (conn?.roomCode != null) expireIfEmpty(conn.roomCode);
     if (!conn || conn.token === null || byToken.get(conn.token) !== ws) return;
     byToken.delete(conn.token);
+    // In the lobby, everyone sees the player as disconnected at once, and their seat is held for a while (CLB-79).
+    if (conn.role === "player" && conn.roomCode !== null && store.getRoom(conn.roomCode)?.phase === "lobby") {
+      broadcastLobby(conn.roomCode);
+      startSeatTimer(conn.roomCode, conn.token);
+      return;
+    }
     // Nothing in the game changes (invariant 26); everyone's table view just shows the player as disconnected.
     if (conn.role === "player" && conn.roomCode !== null && store.getRoom(conn.roomCode)?.phase === "playing") {
       broadcastHand(conn.roomCode, false);
@@ -351,6 +415,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     const old = byToken.get(token);
     if (old !== undefined && old !== ws) replace(old);
     cancelExpiry(room.code);
+    cancelSeatTimer(token);
     conn.role = owner.role;
     conn.roomCode = room.code;
     conn.token = token;
@@ -367,7 +432,9 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
             nickname: owner.player.nickname,
           },
     );
-    send(ws, { type: "lobby", lobby: lobbyView(room) });
+    // In the lobby everyone sees the player is back (CLB-79); otherwise only this screen needs the lobby.
+    if (owner.role === "player" && room.phase === "lobby") broadcastLobby(room.code);
+    else send(ws, { type: "lobby", lobby: lobbyView(room, connectedIds(room.code)) });
     if (room.hand) {
       // A player coming back changes everyone's table view (they show as connected again).
       if (owner.role === "player" && room.phase === "playing") broadcastHand(room.code, false);
@@ -492,6 +559,8 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
           return sendError(ws, "NOT_HOST", "Only the host can start the game.", message.type);
         }
         store.startGame(conn.roomCode);
+        // From now on a disconnected player keeps their seat (invariant 26).
+        cancelSeatTimers(conn.roomCode);
         broadcastLobby(conn.roomCode);
         return broadcastHand(conn.roomCode, true);
       }
@@ -529,6 +598,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
           return sendError(ws, "NOT_HOST", "Only the host can kick a player.", message.type);
         }
         const removed = store.removePlayer(conn.roomCode, message.playerId);
+        cancelSeatTimer(removed.token);
         disconnectKicked(removed.token);
         return broadcastLobby(conn.roomCode);
       }
@@ -537,6 +607,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
           return sendError(ws, "NOT_HOST", "Only the host can end the night.", message.type);
         }
         const over = store.endNight(conn.roomCode);
+        cancelSeatTimers(conn.roomCode);
         clearNextHand(conn.roomCode);
         clearTurnTimer(conn.roomCode);
         return broadcastGameOver(conn.roomCode, over);
@@ -604,6 +675,8 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
             turnTimers.clear();
             for (const timer of expiryTimers.values()) clock.clearTimeout(timer);
             expiryTimers.clear();
+            for (const timer of seatTimers.values()) clock.clearTimeout(timer.handle);
+            seatTimers.clear();
             for (const ws of wss.clients) ws.terminate();
             connections.clear();
             byToken.clear();
