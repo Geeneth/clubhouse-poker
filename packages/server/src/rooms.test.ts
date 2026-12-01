@@ -139,6 +139,30 @@ describe("joining", () => {
     expect(store.getRoom(code)!.players).toHaveLength(1);
   });
 
+  test("CLB-75: invisible and lookalike nicknames from the playtest are rejected", () => {
+    const { store, code } = roomWith(0);
+    store.joinRoom(code, "A");
+    expectRoomError(() => store.joinRoom(code, "\u0000\u0000"), "INVALID_NICKNAME");
+    expectRoomError(() => store.joinRoom(code, "A\u200b"), "INVALID_NICKNAME");
+    expectRoomError(() => store.joinRoom(code, "a\nb"), "INVALID_NICKNAME");
+    expectRoomError(() => store.joinRoom(code, "\u202Eevil"), "INVALID_NICKNAME");
+    expectRoomError(() => store.joinRoom(code, "\uff21"), "NICKNAME_TAKEN");
+    expect(store.getRoom(code)!.players.map((p) => p.nickname)).toEqual(["A"]);
+  });
+
+  test("CLB-75: a fullwidth name blocks the plain one too, and the stored name is the original", () => {
+    const { store, code } = roomWith(0);
+    expect(store.joinRoom(code, "\uff21\uff44\uff41").nickname).toBe("\uff21\uff44\uff41");
+    expectRoomError(() => store.joinRoom(code, "ada"), "NICKNAME_TAKEN");
+  });
+
+  test("CLB-75: family and heart emoji nicknames are accepted", () => {
+    const { store, code } = roomWith(0);
+    expect(store.joinRoom(code, "👨\u200D👩\u200D👧").nickname).toBe("👨\u200D👩\u200D👧");
+    expect(store.joinRoom(code, "❤\uFE0F").nickname).toBe("❤\uFE0F");
+    expectRoomError(() => store.joinRoom(code, "❤"), "NICKNAME_TAKEN");
+  });
+
   test("the same nickname is fine in a different room", () => {
     const store = new RoomStore();
     const a = store.createRoom();
