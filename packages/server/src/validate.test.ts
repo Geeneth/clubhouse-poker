@@ -6,6 +6,8 @@ describe("parseClientMessage", () => {
     expect(parseClientMessage('{"type":"createRoom","isHost":true}')).toEqual({ ok: true, message: { type: "createRoom" } });
     expect(parseClientMessage('{"type":"startGame","roomCode":"ABCD"}')).toEqual({ ok: true, message: { type: "startGame" } });
     expect(parseClientMessage('{"type":"endNight","roomCode":"ABCD"}')).toEqual({ ok: true, message: { type: "endNight" } });
+    // A rebuy carries nothing: any player id in it is ignored (CLB-62).
+    expect(parseClientMessage('{"type":"rebuy","playerId":"someone-else"}')).toEqual({ ok: true, message: { type: "rebuy" } });
     expect(parseClientMessage('{"type":"joinRoom","roomCode":"abcd","nickname":"Ada","extra":1}')).toEqual({
       ok: true,
       message: { type: "joinRoom", roomCode: "abcd", nickname: "Ada" },

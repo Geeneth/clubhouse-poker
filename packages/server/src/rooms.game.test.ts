@@ -59,17 +59,19 @@ describe("hand after hand (CLB-58)", () => {
     [3, 2],
     [5, 3],
     [8, 4],
-  ])("%i players play to a winner; chips are the same before and after every hand", (n, seed) => {
+  ])("%i players play to a winner, each rebuying once; chips change only by the rebuys", (n, seed) => {
     const { store, code, ids } = started(n, seed);
     const rand = seededRandomInt(seed + 100);
     const startTotal = n * 100;
     const out = new Set<string>();
+    const rebought = new Set<string>();
     let hands = 0;
     for (;;) {
       const room = store.getRoom(code)!;
       expect(room.phase).toBe("playing");
-      // The table the hand starts from holds every chip (summed before startHand).
-      expect(total(room.table!)).toBe(startTotal);
+      const rebuys = room.rebuys.length;
+      // The table the hand starts from holds every chip plus the rebuys (summed before startHand).
+      expect(total(room.table!)).toBe(startTotal + rebuys * 100);
       // Busted players are not dealt in.
       const dealt = room.hand!.hand.players.map((p) => p.id);
       for (const id of out) expect(dealt).not.toContain(id);
@@ -79,12 +81,27 @@ describe("hand after hand (CLB-58)", () => {
       hands++;
       const outcome = store.nextHand(code);
       const after = store.getRoom(code)!;
+      // Rebuys that were waiting for the hand to end are applied now: those players are back in.
+      for (const id of after.rebuys) if (!rebought.has(id)) (rebought.add(id), out.delete(id));
       // ...and the table nextHand returns still holds every chip.
-      expect(total(after.table!)).toBe(startTotal);
+      expect(total(after.table!)).toBe(startTotal + after.rebuys.length * 100);
       for (const id of outcome.knockedOut) {
         expect(out.has(id)).toBe(false);
         expect(after.table!.seats.find((s) => s?.id === id)!.stack).toBe(0);
         out.add(id);
+      }
+      if (outcome.waitingForRebuy) {
+        // One player has every chip, but busted players can still rebuy: the night waits for them.
+        expect(after.phase).toBe("playing");
+        expect(after.hand!.number).toBe(hands);
+        expect(after.rebuyable.length).toBeGreaterThan(0);
+        const [first, ...rest] = after.rebuyable;
+        // The first rebuy deals the next hand straight away; the others are dealt in from the hand after.
+        expect(store.rebuy(code, first!)).toEqual({ dealt: true });
+        for (const id of rest) expect(store.rebuy(code, id)).toEqual({ dealt: false });
+        out.delete(first!);
+        rebought.add(first!);
+        expect(store.getRoom(code)!.hand!.number).toBe(hands + 1);
       }
       if (outcome.gameOver) {
         const over = outcome.gameOver;
@@ -93,12 +110,15 @@ describe("hand after hand (CLB-58)", () => {
         expect(over.reason).toBe("winner");
         expect(over.standings.map((s) => s.place)).toEqual(ids.map((_, i) => i + 1));
         expect(new Set(over.standings.map((s) => s.playerId))).toEqual(new Set(ids));
-        expect(over.standings[0]).toMatchObject({ playerId: over.winner, chips: startTotal });
+        expect(over.standings[0]).toMatchObject({ playerId: over.winner, chips: startTotal + after.rebuys.length * 100 });
         expect(over.standings.slice(1).every((s) => s.chips === 0)).toBe(true);
         expect(out.size).toBe(n - 1);
+        // The game ends only once nobody can rebuy: everyone else used theirs.
+        for (const id of ids) if (id !== over.winner) expect(after.rebuys).toContain(id);
+        expect(after.rebuyable).toEqual([]);
         break;
       }
-      expect(after.hand!.number).toBe(hands + 1);
+      expect(store.getRoom(code)!.hand!.number).toBe(hands + 1);
       expect(hands).toBeLessThan(2000);
     }
     // No more hands start once the game is over.
