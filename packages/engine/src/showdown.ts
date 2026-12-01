@@ -64,7 +64,9 @@ export function uncalledChips(players: readonly PotPlayer[]): ReadonlyMap<string
  * A pot is made for each distinct all-in/contribution level among players still in the hand;
  * folded players' chips go into the pots up to their contribution but they can win none.
  * Uncalled chips (see `uncalledChips`) are not in any pot: they go back to whoever bet them.
- * A folded contribution above every live level is put in the last pot.
+ * A folded contribution above every live level is put in the last pot. When no player still in the
+ * hand has put in a chip (a kick folded the blinds out of turn), every chip goes into one pot that
+ * every live player can win.
  * Player ids must be valid and unique (otherwise InvalidPlayerIdError / DuplicatePlayerIdError).
  */
 export function buildPots(players: readonly PotPlayer[]): Pot[] {
@@ -87,6 +89,10 @@ export function buildPots(players: readonly PotPlayer[]): Pot[] {
     else pots.push({ amount, eligible });
     prev = level;
   });
+  if (levels.length === 0 && live.length > 0) {
+    const amount = players.reduce((s, p) => s + p.contributed, 0);
+    if (amount > 0) pots.push({ amount, eligible: live.map((p) => p.id) });
+  }
   return pots;
 }
 

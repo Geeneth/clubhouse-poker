@@ -420,6 +420,71 @@ describe("kicking while paused (CLB-78 with CLB-76)", () => {
   });
 });
 
+describe("kicking both blinds out of turn (CLB-80)", () => {
+  /** The phone of whoever sits in `seat` in the hand being played. */
+  const atSeat = (g: { store: RoomStore; roomCode: string; phoneOf: (id: string) => Phone }, seat: number): Phone =>
+    g.phoneOf(g.store.getRoom(g.roomCode)!.hand!.hand.players.find((p) => p.seat === seat)!.id);
+  const seats = (g: { store: RoomStore; roomCode: string }) => g.store.getRoom(g.roomCode)!.hand!.hand;
+
+  test("4 players, SB and BB kicked: UTG's fold is accepted and the button wins the 15 the blinds left in", async () => {
+    const g = await started(["Ada", "Bob", "Cy", "Dee"]);
+    const h = seats(g);
+    const [button, sb, bb, utg] = [h.button, h.smallBlindSeat, h.bigBlindSeat, h.toAct!].map((s) => atSeat(g, s));
+    await kick(g, sb!.playerId);
+    await kick(g, bb!.playerId);
+    expect(g.host.all("error")).toEqual([]);
+    expect(tableOf(g.host).toAct).toBe(utg!.playerId);
+    const start = utg!.client.received.length;
+    await play(g, utg!, { type: "fold" });
+    await g.host.until((cl) => cl.last("handResult") !== undefined);
+    expect(utg!.client.received.slice(start).filter((m) => m.type === "error")).toEqual([]);
+    const result = g.host.last("handResult")!.result;
+    expect(result.endedBy).toBe("fold");
+    expect(result.winners).toEqual([{ playerId: button!.playerId, amount: 15 }]);
+    expect(chipsInPlay(g.store, g.roomCode)).toBe(4000);
+    // The kicked blinds' bets stayed in the pot; only their stacks left (invariant 2).
+    g.clock.advance(NEXT_HAND_DELAY);
+    await hostSees(g.host, (t) => t.handNumber === 2);
+    const room = g.store.getRoom(g.roomCode)!;
+    expect(room.kickedChips).toBe(995 + 990);
+    expect(4000 - room.kickedChips).toBe(chipsInPlay(g.store, g.roomCode));
+  });
+
+  test("4 players, SB and BB kicked: when UTG's time runs out the timer folds them and the next hand is dealt", async () => {
+    const g = await started(["Ada", "Bob", "Cy", "Dee"]);
+    const h = seats(g);
+    const [button, sb, bb, utg] = [h.button, h.smallBlindSeat, h.bigBlindSeat, h.toAct!].map((s) => atSeat(g, s));
+    await kick(g, sb!.playerId);
+    await kick(g, bb!.playerId);
+    const turn = tableOf(g.host).turnId;
+    g.clock.advance(30_000);
+    await g.host.until((cl) => cl.last("handResult") !== undefined);
+    expect(tableOf(g.host).turnId).not.toBe(turn);
+    expect(tableOf(g.host).players.find((p) => p.id === utg!.playerId)!.status).toBe("folded");
+    expect(g.host.last("handResult")!.result.winners).toEqual([{ playerId: button!.playerId, amount: 15 }]);
+    g.clock.advance(NEXT_HAND_DELAY);
+    await hostSees(g.host, (t) => t.handNumber === 2 && t.stage === "betting");
+    const t2 = tableOf(g.host);
+    expect(t2.players.map((p) => p.id).sort()).toEqual([button!.playerId, utg!.playerId].sort());
+    expect(t2.turnEndsAt).toBe(g.clock.now() + 30_000);
+  });
+
+  test("3 players, BB then SB kicked: the second kick succeeds and the button wins the 15", async () => {
+    const g = await started(["Ada", "Bob", "Cy"]);
+    const h = seats(g);
+    const [button, sb, bb] = [h.button, h.smallBlindSeat, h.bigBlindSeat].map((s) => atSeat(g, s));
+    expect(h.toAct).toBe(h.button);
+    await kick(g, bb!.playerId);
+    await kick(g, sb!.playerId);
+    expect(g.host.all("error")).toEqual([]);
+    await sb!.client.until((cl) => cl.last("kicked") !== undefined);
+    expect(g.store.getRoom(g.roomCode)!.players.map((p) => p.id)).toEqual([button!.playerId]);
+    await g.host.until((cl) => cl.last("handResult") !== undefined);
+    expect(g.host.last("handResult")!.result.winners).toEqual([{ playerId: button!.playerId, amount: 15 }]);
+    expect(chipsInPlay(g.store, g.roomCode)).toBe(3000);
+  });
+});
+
 /** As in pause.server.test.ts: a seed for which everyone all-in in hand 1 at 100 chips busts exactly one player. */
 function seedWithOneBust(names: readonly string[]): number {
   for (let seed = 1; seed < 500; seed++) {
