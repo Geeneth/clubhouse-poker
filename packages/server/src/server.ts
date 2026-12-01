@@ -25,6 +25,8 @@ export const DEFAULT_PORT = 3000;
 export const MAX_MESSAGE_BYTES = 16 * 1024;
 /** How long after a hand ends the next one starts (or the game-over message is sent), in ms. */
 export const NEXT_HAND_DELAY_MS = 4000;
+/** How long a room lives after its last connection (table screen or phone) closes, in ms (CLB-64). */
+export const ROOM_EXPIRY_MS = 60 * 60 * 1000;
 
 // Compile-time checks that the protocol's types match the room store's.
 const _settingsMatch: LobbySettings = {} as RoomSettings;
@@ -72,6 +74,8 @@ export interface StartServerOptions {
   readonly nextHandDelayMs?: number;
   /** Clock and timers. Defaults to realClock. */
   readonly clock?: Clock;
+  /** Milliseconds a room lives after its last connection closes. Defaults to ROOM_EXPIRY_MS. */
+  readonly roomExpiryMs?: number;
 }
 
 export interface RunningServer {
@@ -113,11 +117,14 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   const clock = options.clock ?? realClock;
   const store = options.store ?? new RoomStore({ now: () => clock.now() });
   const nextHandDelayMs = options.nextHandDelayMs ?? NEXT_HAND_DELAY_MS;
+  const roomExpiryMs = options.roomExpiryMs ?? ROOM_EXPIRY_MS;
   const connections = new Map<WebSocket, Connection>();
   /** The pending next-hand timer of each room, by room code. At most one per room. */
   const nextHandTimers = new Map<string, unknown>();
   /** The running turn timer of each room and the turn it was set for, by room code. At most one per room. */
   const turnTimers = new Map<string, { readonly turnId: number; readonly handle: unknown }>();
+  /** The pending deletion of each room with no connections left, by room code (CLB-64). */
+  const expiryTimers = new Map<string, unknown>();
   /** The live connection holding each token (host and player tokens). At most one per token. */
   const byToken = new Map<string, WebSocket>();
 
@@ -142,6 +149,30 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     const timer = turnTimers.get(roomCode);
     if (timer !== undefined) clock.clearTimeout(timer.handle);
     turnTimers.delete(roomCode);
+  };
+
+  /** Cancel a room's pending deletion: someone is connected to it again. */
+  const cancelExpiry = (roomCode: string): void => {
+    const timer = expiryTimers.get(roomCode);
+    if (timer !== undefined) clock.clearTimeout(timer);
+    expiryTimers.delete(roomCode);
+  };
+
+  /**
+   * If nobody (table screen or phone) is connected to the room any more, delete it after roomExpiryMs.
+   * On deletion every timer the room owns is cleared, so nothing fires on a deleted room.
+   */
+  const expireIfEmpty = (roomCode: string): void => {
+    if (!store.getRoom(roomCode)) return;
+    for (const conn of connections.values()) if (conn.roomCode === roomCode) return;
+    cancelExpiry(roomCode);
+    const timer = clock.setTimeout(() => {
+      expiryTimers.delete(roomCode);
+      clearNextHand(roomCode);
+      clearTurnTimer(roomCode);
+      store.deleteRoom(roomCode);
+    }, roomExpiryMs);
+    expiryTimers.set(roomCode, timer);
   };
 
   const send = (ws: WebSocket, message: ServerMessage): void => {
@@ -218,6 +249,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   const onClose = (ws: WebSocket): void => {
     const conn = connections.get(ws);
     connections.delete(ws);
+    if (conn?.roomCode != null) expireIfEmpty(conn.roomCode);
     if (!conn || conn.token === null || byToken.get(conn.token) !== ws) return;
     byToken.delete(conn.token);
     // Nothing in the game changes (invariant 26); everyone's table view just shows the player as disconnected.
@@ -236,6 +268,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     }
     const old = byToken.get(token);
     if (old !== undefined && old !== ws) replace(old);
+    cancelExpiry(room.code);
     conn.role = owner.role;
     conn.roomCode = room.code;
     conn.token = token;
@@ -328,6 +361,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         }
         const joined = store.joinRoom(message.roomCode, message.nickname);
         const room = store.getRoom(message.roomCode)!;
+        cancelExpiry(room.code);
         conn.role = "player";
         conn.roomCode = room.code;
         conn.token = joined.token;
@@ -447,6 +481,8 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
             nextHandTimers.clear();
             for (const timer of turnTimers.values()) clock.clearTimeout(timer.handle);
             turnTimers.clear();
+            for (const timer of expiryTimers.values()) clock.clearTimeout(timer);
+            expiryTimers.clear();
             for (const ws of wss.clients) ws.terminate();
             connections.clear();
             byToken.clear();
