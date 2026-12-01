@@ -67,6 +67,28 @@ describe("folding a kicked player's hand", () => {
     expect(paid.players.map((p) => [p.id, p.stack])).toEqual([["a", 700], ["b", 995], ["c", 1305]]);
   });
 
+  test("both blinds kicked out of turn, then UTG folds: the button wins the blinds' 15 (CLB-80)", () => {
+    const h = start(table({ a: 1000, b: 1000, c: 1000, d: 1000 })); // a button, b SB, c BB, d UTG
+    expect(who(h)).toBe("d");
+    let k = foldKickedPlayer(foldKickedPlayer(h, "b"), "c");
+    expect(who(k)).toBe("d");
+    k = act(k, "d", { type: "fold" });
+    expect(k.stage).toBe("fold");
+    const r = settleShowdown(k);
+    expect(r.winnings).toEqual(new Map([["a", 15]]));
+    expect(r.hand.players.map((p) => [p.id, p.stack])).toEqual([["a", 1015], ["b", 995], ["c", 990], ["d", 1000]]);
+    expect(handChips(r.hand)).toBe(4000);
+  });
+
+  test("3 players, BB then SB kicked out of turn: the button is left alone and wins 15 (CLB-80)", () => {
+    const h = start(table({ a: 1000, b: 1000, c: 1000 })); // a button (to act), b SB, c BB
+    const k = foldKickedPlayer(foldKickedPlayer(h, "c"), "b");
+    expect(k.stage).toBe("fold");
+    const r = settleShowdown(k);
+    expect(r.winnings).toEqual(new Map([["a", 15]]));
+    expect(handChips(r.hand)).toBe(3000);
+  });
+
   test("if their fold closes the betting round, the next street is dealt (here the board runs out)", () => {
     let h = start(table({ a: 10, b: 1000, c: 1000 })); // a button, b small blind, c big blind
     h = act(h, "a", { type: "allIn" });

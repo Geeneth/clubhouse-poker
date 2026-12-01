@@ -50,6 +50,16 @@ describe("buildPots", () => {
     expect(uncalledChips(players)).toEqual(M({ b: 100 }));
     expect(buildPots(players)).toEqual([{ amount: 100, eligible: ["b"] }]);
   });
+  test("when no live player has put in a chip, the folded chips make one pot every live player can win (CLB-80)", () => {
+    // Both blinds kicked out of turn preflop: the two players left have put in nothing.
+    const players = [P("btn", 0, "active"), P("sb", 5, "folded"), P("bb", 10, "folded"), P("utg", 0, "active")];
+    expect(uncalledChips(players)).toEqual(M({}));
+    expect(buildPots(players)).toEqual([{ amount: 15, eligible: ["btn", "utg"] }]);
+    expect(buildPots([P("a", 0, "active"), P("b", 10, "folded")])).toEqual([{ amount: 10, eligible: ["a"] }]);
+  });
+  test("no chips in play makes no pot", () => {
+    expect(buildPots([P("a", 0, "active"), P("b", 0, "folded")])).toEqual([]);
+  });
   test("nothing is returned when the top contribution is matched", () => {
     expect(uncalledChips([P("a", 50), P("b", 50), P("c", 20)])).toEqual(M({}));
   });
@@ -211,6 +221,35 @@ describe("settleShowdown", () => {
     const copy = JSON.stringify(h);
     settleShowdown(h);
     expect(JSON.stringify(h)).toBe(copy);
+  });
+});
+
+describe("the last player in wins chips put in by folded players above their own (CLB-80)", () => {
+  const folded = (h: HandState, ids: string[], stage: HandState["stage"] = "fold"): HandState => ({
+    ...h, stage, toAct: null, players: h.players.map((p) => (ids.includes(p.id) ? { ...p, status: "folded" } : p)),
+  });
+  test("one live player at 0 and two folded blinds: the winner takes all 15, chips are conserved", () => {
+    const h = mk([1000, 1000, 1000, 1000]); // p0 button, p1 SB, p2 BB, p3 UTG
+    const sb = h.players.find((p) => p.seat === h.smallBlindSeat)!.id;
+    const bb = h.players.find((p) => p.seat === h.bigBlindSeat)!.id;
+    const others = h.players.map((p) => p.id).filter((id) => id !== sb && id !== bb);
+    const winner = others[0]!;
+    const k = folded(h, [sb, bb, others[1]!]);
+    const r = settleShowdown(k);
+    expect(r.awards.map((a) => a.pot)).toEqual([{ amount: 15, eligible: [winner] }]);
+    expect(r.winnings).toEqual(M({ [winner]: 15 }));
+    expect(r.returned).toEqual(M({}));
+    expect(r.hand.players.find((p) => p.id === winner)!.stack).toBe(1015);
+    expect(chips(r.hand)).toBe(chips(h));
+  });
+  test("a live contribution below a folded one: the winner takes the folded chips above theirs too", () => {
+    const h = mk([1000, 1000, 1000]); // p0 button, p1 SB (5), p2 BB (10)
+    const sb = h.players.find((p) => p.seat === h.smallBlindSeat)!.id;
+    const k = folded(h, h.players.map((p) => p.id).filter((id) => id !== sb));
+    const r = settleShowdown(k);
+    expect(r.winnings).toEqual(M({ [sb]: 15 }));
+    expect(r.returned).toEqual(M({}));
+    expect(chips(r.hand)).toBe(chips(h));
   });
 });
 
