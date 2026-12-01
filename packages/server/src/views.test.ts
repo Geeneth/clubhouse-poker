@@ -1,0 +1,173 @@
+import { describe, expect, test } from "vitest";
+import { cardId, seededRandomInt, type Card } from "@clubhouse/engine";
+import { RoomStore, type Room } from "./rooms";
+import { handResultView, playerView, tableView } from "./views";
+
+/** Every card anywhere in a JSON value, as card ids. */
+function cardsIn(value: unknown, out: string[] = []): string[] {
+  if (Array.isArray(value)) value.forEach((v) => cardsIn(v, out));
+  else if (typeof value === "object" && value !== null) {
+    const o = value as Record<string, unknown>;
+    if (typeof o.rank === "number" && typeof o.suit === "string") out.push(cardId(o as unknown as Card));
+    Object.values(o).forEach((v) => cardsIn(v, out));
+  }
+  return out;
+}
+
+function setup(nicknames = ["Ada", "Bob", "Cy"], seed = 7) {
+  const store = new RoomStore({ shuffleRandomInt: seededRandomInt(seed) });
+  const code = store.createRoom();
+  const joined = nicknames.map((n) => store.joinRoom(code, n));
+  store.startGame(code);
+  const room = () => store.getRoom(code)!;
+  const toAct = () => {
+    const h = room().hand!.hand;
+    return h.players.find((p) => p.seat === h.toAct)!.id;
+  };
+  return { store, code, joined, room, toAct };
+}
+
+const holeOf = (room: Room, id: string) => room.hand!.hand.players.find((p) => p.id === id)!.hole.map(cardId);
+const deckOf = (room: Room) => room.hand!.hand.deck.map(cardId);
+
+describe("tableView", () => {
+  test("is null before the game starts", () => {
+    const store = new RoomStore();
+    const code = store.createRoom();
+    expect(tableView(store.getRoom(code)!)).toBeNull();
+    expect(playerView(store.getRoom(code)!, "x")).toBeNull();
+  });
+
+  test("shows the public state: blinds, nicknames, stacks, bets, statuses and whose turn", () => {
+    const { room, joined } = setup();
+    const view = tableView(room())!;
+    const h = room().hand!.hand;
+    const idAt = (seat: number) => h.players.find((p) => p.seat === seat)!.id;
+    expect(view).toEqual({
+      handNumber: 1,
+      street: "preflop",
+      stage: "betting",
+      board: [],
+      pot: 0,
+      currentBet: 10,
+      blinds: { small: 5, big: 10 },
+      button: idAt(h.button),
+      smallBlind: idAt(h.smallBlindSeat),
+      bigBlind: idAt(h.bigBlindSeat),
+      toAct: idAt(h.toAct!),
+      players: joined.map((j, seat) => ({
+        id: j.playerId,
+        nickname: j.nickname,
+        seat,
+        stack: h.players[seat]!.stack,
+        bet: h.players[seat]!.bet,
+        status: "active",
+      })),
+    });
+  });
+
+  test("never contains a hole card, a deck card or a token", () => {
+    const { room, joined } = setup();
+    const view = tableView(room())!;
+    expect(cardsIn(view)).toEqual([]);
+    const text = JSON.stringify(view);
+    for (const j of joined) expect(text).not.toContain(j.token);
+    expect(text).not.toContain("deck");
+    expect(text).not.toContain("hole");
+  });
+
+  test("shows the dealt board and nothing else after the flop", () => {
+    const { store, code, room, toAct } = setup(["Ada", "Bob"]);
+    store.act(code, toAct(), { type: "call" });
+    store.act(code, toAct(), { type: "check" });
+    const view = tableView(room())!;
+    expect(view.street).toBe("flop");
+    expect(view.board.map((c) => cardId(c as Card))).toEqual(room().hand!.hand.board.map(cardId));
+    expect(cardsIn(view)).toEqual(room().hand!.hand.board.map(cardId));
+    expect(view.pot).toBe(20);
+  });
+});
+
+describe("playerView", () => {
+  test("adds only the player's own hole cards", () => {
+    const { room, joined } = setup();
+    for (const j of joined) {
+      const view = playerView(room(), j.playerId)!;
+      expect(view.playerId).toBe(j.playerId);
+      expect(view.hole!.map((c) => cardId(c as Card))).toEqual(holeOf(room(), j.playerId));
+      expect(cardsIn(view)).toEqual(holeOf(room(), j.playerId));
+      for (const other of joined) if (other !== j) for (const c of holeOf(room(), other.playerId)) expect(cardsIn(view)).not.toContain(c);
+      for (const c of deckOf(room())) expect(cardsIn(view)).not.toContain(c);
+      expect(JSON.stringify(view)).not.toContain(j.token);
+    }
+  });
+
+  test("lists the engine's legal actions only on the player's turn", () => {
+    const { room, joined, toAct } = setup();
+    for (const j of joined) {
+      const view = playerView(room(), j.playerId)!;
+      if (j.playerId === toAct()) {
+        expect(view.legalActions).toEqual([
+          { type: "fold" },
+          { type: "call", amount: 10 },
+          { type: "raise", min: 20, max: 1000 },
+          { type: "allIn", amount: 1000 },
+        ]);
+      } else {
+        expect(view.legalActions).toEqual([]);
+      }
+    }
+  });
+
+  test("a player not dealt in gets no hole cards", () => {
+    const { room } = setup();
+    expect(playerView(room(), "someone-else")!.hole).toBeNull();
+  });
+});
+
+describe("handResultView", () => {
+  test("is null while the hand is being played", () => {
+    const { room } = setup();
+    expect(handResultView(room().hand!)).toBeNull();
+  });
+
+  test("a hand ending in folds reveals nothing", () => {
+    const { store, code, room, toAct, joined } = setup();
+    store.act(code, toAct(), { type: "fold" });
+    store.act(code, toAct(), { type: "fold" });
+    const result = handResultView(room().hand!)!;
+    expect(result.endedBy).toBe("fold");
+    expect(result.revealed).toEqual([]);
+    expect(cardsIn(result)).toEqual([]);
+    expect(result.winners).toHaveLength(1);
+    expect(result.board).toEqual([]);
+    const winner = result.winners[0]!;
+    expect(joined.map((j) => j.playerId)).toContain(winner.playerId);
+    expect(result.pots).toEqual([{ amount: 10, winners: [winner] }]);
+  });
+
+  test("a showdown reveals only the hands still in, never a folded one", () => {
+    const { store, code, room, toAct } = setup();
+    const folder = toAct();
+    store.act(code, folder, { type: "fold" });
+    store.act(code, toAct(), { type: "call" });
+    store.act(code, toAct(), { type: "check" });
+    while (room().hand!.hand.stage === "betting") store.act(code, toAct(), { type: "check" });
+    const live = room().hand!;
+    const result = handResultView(live)!;
+    expect(result.endedBy).toBe("showdown");
+    const shown = live.hand.players.filter((p) => p.id !== folder).map((p) => p.id);
+    expect(result.revealed.map((r) => r.playerId)).toEqual(shown);
+    const allowed = new Set([...live.hand.board.map(cardId), ...shown.flatMap((id) => holeOf(room(), id))]);
+    for (const c of cardsIn(result)) expect(allowed.has(c)).toBe(true);
+    for (const c of holeOf(room(), folder)) expect(cardsIn(result)).not.toContain(c);
+    for (const c of deckOf(room())) expect(cardsIn(result)).not.toContain(c);
+    for (const r of result.revealed) {
+      expect(r.hole.map((c) => cardId(c as Card))).toEqual(holeOf(room(), r.playerId));
+      expect(r.cards).toHaveLength(5);
+    }
+    const paid = result.winners.reduce((s, w) => s + w.amount, 0);
+    expect(paid).toBe(20);
+    expect(result.pots.reduce((s, p) => s + p.amount, 0)).toBe(20);
+  });
+});

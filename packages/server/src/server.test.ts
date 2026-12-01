@@ -364,11 +364,14 @@ describe("host-only messages", () => {
     const adaBefore = ada.phone.received.length;
     const bobBefore = bob.phone.received.length;
 
-    const [lobby] = await host.request({ type: "startGame" });
+    const [lobby, view] = await host.request({ type: "startGame" }, 2);
     expect(lobbyOf(lobby).phase).toBe("playing");
+    expect(view?.type).toBe("tableView");
     await ada.phone.waitFor(adaBefore + 1);
     await bob.phone.waitFor(bobBefore + 1);
-    for (const c of [ada.phone, bob.phone]) expect(lobbyOf(c.last())).toEqual(lobbyOf(lobby));
+    // The lobby comes first; the first hand's views follow it (CLB-57).
+    expect(lobbyOf(ada.phone.received[adaBefore])).toEqual(lobbyOf(lobby));
+    expect(lobbyOf(bob.phone.received[bobBefore])).toEqual(lobbyOf(lobby));
 
     const room = store.getRoom(roomCode)!;
     expect(room.phase).toBe("playing");

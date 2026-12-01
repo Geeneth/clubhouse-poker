@@ -8,3 +8,4 @@ export * from "./table";
 export * from "./betting";
 export * from "./showdown";
 export * from "./game";
+export * from "./blinds";

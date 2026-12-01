@@ -49,3 +49,46 @@ describe("parseClientMessage", () => {
     expect(parseClientMessage('{"constructor":"createRoom"}')).toMatchObject({ ok: false, code: "UNKNOWN_TYPE" });
   });
 });
+
+describe("parseClientMessage: act", () => {
+  test("accepts every action and keeps only the action's own fields", () => {
+    for (const type of ["fold", "check", "call", "allIn"]) {
+      expect(parseClientMessage(JSON.stringify({ type: "act", action: { type, amount: 50 } }))).toEqual({
+        ok: true,
+        message: { type: "act", action: { type } },
+      });
+    }
+    for (const type of ["bet", "raise"]) {
+      expect(parseClientMessage(JSON.stringify({ type: "act", action: { type, amount: 40, seat: 2 } }))).toEqual({
+        ok: true,
+        message: { type: "act", action: { type, amount: 40 } },
+      });
+    }
+  });
+
+  test("ignores any player id, seat or token the client sends", () => {
+    const raw = JSON.stringify({ type: "act", playerId: "someone", seat: 3, token: "t", action: { type: "fold", playerId: "x" } });
+    expect(parseClientMessage(raw)).toEqual({ ok: true, message: { type: "act", action: { type: "fold" } } });
+  });
+
+  test("passes non-integer amounts on for the engine to reject", () => {
+    expect(parseClientMessage('{"type":"act","action":{"type":"bet","amount":12.5}}')).toEqual({
+      ok: true,
+      message: { type: "act", action: { type: "bet", amount: 12.5 } },
+    });
+  });
+
+  test.each([
+    ['{"type":"act"}'],
+    ['{"type":"act","action":"fold"}'],
+    ['{"type":"act","action":null}'],
+    ['{"type":"act","action":[]}'],
+    ['{"type":"act","action":{}}'],
+    ['{"type":"act","action":{"type":"shove"}}'],
+    ['{"type":"act","action":{"type":"toString"}}'],
+    ['{"type":"act","action":{"type":"bet"}}'],
+    ['{"type":"act","action":{"type":"raise","amount":"100"}}'],
+  ])("rejects %s", (raw) => {
+    expect(parseClientMessage(raw)).toMatchObject({ ok: false, code: "BAD_MESSAGE", requestType: "act" });
+  });
+});

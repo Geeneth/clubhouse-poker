@@ -1,7 +1,8 @@
 // Rooms and lobby: an in-memory room store. No sockets and no timers (CLB-55).
 // Game rules (player counts, valid stacks) stay in the engine; starting a game calls createTable.
 import { randomBytes, randomInt as cryptoRandomInt, randomUUID } from "node:crypto";
-import { createTable, MAX_STACK, type Table } from "@clubhouse/engine";
+import { createTable, MAX_STACK, type Action, type RandomInt as EngineRandomInt, type Table } from "@clubhouse/engine";
+import { blindsForHand, dealHand, playAction, type LiveHand, type PlayOutcome } from "./play";
 
 /** Room codes use only these letters: no O, I or L, which are easily confused with 0, 1 and each other. */
 export const ROOM_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -55,8 +56,10 @@ export interface Room {
   readonly settings: RoomSettings;
   /** Players in join order. */
   readonly players: readonly RoomPlayer[];
-  /** The engine table, set when the game starts. */
+  /** The engine table the current hand was started from, set when the game starts. */
   readonly table: Table | null;
+  /** The current (or just finished) hand, set when the game starts. Server-only: holds the deck. */
+  readonly hand: LiveHand | null;
 }
 
 export type RoomErrorReason =
@@ -66,7 +69,8 @@ export type RoomErrorReason =
   | "NICKNAME_TAKEN"
   | "ROOM_FULL"
   | "GAME_STARTED"
-  | "INVALID_SETTINGS";
+  | "INVALID_SETTINGS"
+  | "NO_GAME";
 
 export class RoomError extends Error {
   readonly reason: RoomErrorReason;
@@ -90,6 +94,11 @@ export type RandomInt = (max: number) => number;
 export interface RoomStoreOptions {
   /** Picks room code letters. Defaults to node:crypto randomInt; tests can pass their own. */
   readonly randomInt?: RandomInt;
+  /**
+   * Shuffles each hand's deck. Defaults to node:crypto randomInt, a secure source. Tests may pass the
+   * engine's seededRandomInt to get known decks; a live server must never do that.
+   */
+  readonly shuffleRandomInt?: EngineRandomInt;
 }
 
 /** Room codes are typed by players, so accept any case and surrounding spaces. */
@@ -107,14 +116,17 @@ interface MutableRoom {
   settings: RoomSettings;
   players: RoomPlayer[];
   table: Table | null;
+  hand: LiveHand | null;
 }
 
 export class RoomStore {
   private readonly rooms = new Map<string, MutableRoom>();
   private readonly randomInt: RandomInt;
+  private readonly shuffleRandomInt: EngineRandomInt;
 
   constructor(options: RoomStoreOptions = {}) {
     this.randomInt = options.randomInt ?? ((max) => cryptoRandomInt(max));
+    this.shuffleRandomInt = options.shuffleRandomInt ?? ((max) => cryptoRandomInt(max));
   }
 
   /** Create a room in the lobby with default settings. Returns its unique room code. */
@@ -125,7 +137,7 @@ export class RoomStore {
         code += ROOM_CODE_ALPHABET[this.randomInt(ROOM_CODE_ALPHABET.length)];
       }
       if (!this.rooms.has(code)) {
-        this.rooms.set(code, { code, phase: "lobby", settings: DEFAULT_SETTINGS, players: [], table: null });
+        this.rooms.set(code, { code, phase: "lobby", settings: DEFAULT_SETTINGS, players: [], table: null, hand: null });
         return code;
       }
     }
@@ -142,6 +154,7 @@ export class RoomStore {
       settings: { ...room.settings },
       players: room.players.map((p) => ({ ...p })),
       table: room.table,
+      hand: room.hand,
     };
   }
 
@@ -221,16 +234,40 @@ export class RoomStore {
   }
 
   /**
-   * Start the game: create the engine table with every player at the starting stack, in join order.
+   * Start the game: create the engine table with every player at the starting stack, in join order,
+   * and deal the first hand from a freshly shuffled deck.
    * The engine enforces 2 to 8 players; its TableError is passed on unchanged and the room stays in the lobby.
    */
   startGame(code: unknown): Table {
     const room = this.requireRoom(code);
     if (room.phase !== "lobby") throw new RoomError("GAME_STARTED", "This game has already started.");
     const table = createTable(room.players.map((p) => ({ id: p.id, stack: room.settings.startingStack })));
+    const hand = dealHand(table, blindsForHand(room.settings.startingStack), this.shuffleRandomInt, 1);
     room.table = table;
+    room.hand = hand;
     room.phase = "playing";
     return table;
+  }
+
+  /** The player holding this secret token in the room, or undefined. Server use only. */
+  playerByToken(code: unknown, token: unknown): RoomPlayer | undefined {
+    if (typeof token !== "string") return undefined;
+    const room = typeof code === "string" ? this.rooms.get(normalizeRoomCode(code)) : undefined;
+    const player = room?.players.find((p) => p.token === token);
+    return player ? { ...player } : undefined;
+  }
+
+  /**
+   * Apply an action by player `playerId` to the room's current hand. The engine decides everything:
+   * if it rejects the action, its reason is returned and nothing changes. The caller must have
+   * identified the player from their own connection, never from an id the client sent.
+   */
+  act(code: unknown, playerId: string, action: Action): PlayOutcome {
+    const room = this.requireRoom(code);
+    if (room.phase !== "playing" || room.hand === null) throw new RoomError("NO_GAME", "The game hasn't started yet.");
+    const outcome = playAction(room.hand, playerId, action);
+    if (outcome.ok) room.hand = outcome.live;
+    return outcome;
   }
 
   private requireRoom(code: unknown): MutableRoom {
