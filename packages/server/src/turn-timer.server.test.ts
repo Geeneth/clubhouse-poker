@@ -67,7 +67,11 @@ class Client {
     });
   }
 
-  send(message: ClientMessage | Record<string, unknown>): void {
+  // Overloads, not one `ClientMessage | Record<...>` parameter: once ClientMessage has 10 or more members
+  // TypeScript picks the member by `type` and rejects the deliberately wrong extra fields these tests send.
+  send(message: ClientMessage): void;
+  send(message: Record<string, unknown>): void;
+  send(message: object): void {
     this.ws.send(JSON.stringify(message));
   }
 

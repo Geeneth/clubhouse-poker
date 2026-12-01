@@ -132,6 +132,25 @@ export interface KickPlayerMessage {
   readonly playerId: string;
 }
 
+/**
+ * Host only (CLB-76): pause the game. The turn timer and the blind clock stop; while paused, `act` and
+ * `rebuy` get `PAUSED` and no new hand is dealt. Everyone gets fresh views with `paused: true`.
+ * A phone gets `NOT_HOST`; in the lobby `NO_GAME`; after the night `GAME_OVER`; if already paused
+ * `ALREADY_PAUSED`. Nothing changes on an error.
+ */
+export interface PauseMessage {
+  readonly type: "pause";
+}
+
+/**
+ * Host only (CLB-76): resume a paused game. The current turn ends the time it had left from now (same
+ * `turnId`) and the next blind level comes after the blind time that was left. Everyone gets fresh
+ * views. A phone gets `NOT_HOST`; a game that isn't paused gets `NOT_PAUSED` and nothing changes.
+ */
+export interface ResumeMessage {
+  readonly type: "resume";
+}
+
 export type ClientMessage =
   | CreateRoomMessage
   | JoinRoomMessage
@@ -141,7 +160,9 @@ export type ClientMessage =
   | ReconnectMessage
   | EndNightMessage
   | RebuyMessage
-  | KickPlayerMessage;
+  | KickPlayerMessage
+  | PauseMessage
+  | ResumeMessage;
 export type ClientMessageType = ClientMessage["type"];
 
 // ---------------------------------------------------------------------------------------------
@@ -289,6 +310,19 @@ export interface TableView {
    * starts until someone rebuys or the host ends the night.
    */
   readonly waitingForRebuy: boolean;
+  /**
+   * True while the host has the game paused (CLB-76). Then nobody can act or rebuy, the turn timer
+   * and blind clock are stopped, and `turnEndsAt` and `nextBlindLevelAt` are stale: show
+   * `pausedTurnMsLeft` and `pausedBlindMsLeft` instead.
+   */
+  readonly paused: boolean;
+  /** While paused, the milliseconds the acting player has left (null if nobody is to act). Null while running. */
+  readonly pausedTurnMsLeft: number | null;
+  /**
+   * While paused, the milliseconds until the next blind level (0 if it has started and applies from the
+   * next hand; null once blinds have stopped rising). Null while running.
+   */
+  readonly pausedBlindMsLeft: number | null;
 }
 
 /** A legal action for the player whose turn it is. Bet/raise min and max are "raise to" totals. */
@@ -306,7 +340,7 @@ export interface PlayerView {
   readonly playerId: string;
   /** This player's two hole cards, or null if they were not dealt into this hand. */
   readonly hole: readonly CardView[] | null;
-  /** Empty unless it is this player's turn. */
+  /** Empty unless it is this player's turn, and empty while the game is paused (CLB-76). */
   readonly legalActions: readonly LegalActionView[];
   /**
    * True if this player has no chips and is not dealt into hands: they watch as a spectator (CLB-62).
@@ -409,6 +443,12 @@ export type ErrorCode =
    * 5 minutes after its last connection closes, any other room an hour after.
    */
   | "ROOM_LIMIT_REACHED"
+  /** The host has paused the game (CLB-76): actions and rebuys wait until they resume it. */
+  | "PAUSED"
+  /** Pause was sent while the game is already paused. Nothing changed. */
+  | "ALREADY_PAUSED"
+  /** Resume was sent while the game isn't paused. Nothing changed. */
+  | "NOT_PAUSED"
   /** Something went wrong on the server. Nothing changed. */
   | "INTERNAL_ERROR";
 

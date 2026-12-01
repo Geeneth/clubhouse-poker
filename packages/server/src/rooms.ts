@@ -154,7 +154,10 @@ export interface Room {
   readonly gameOver: GameOver | null;
   /** The current turn's clock, or null when nobody can act (between hands, or once the night is over). */
   readonly turn: TurnClock | null;
-  /** When the game started, in epoch milliseconds (from the store's clock); null in the lobby. The blind clock runs from here. */
+  /**
+   * When the game started, in epoch milliseconds (from the store's clock); null in the lobby. The blind
+   * clock runs from here, so resuming after a pause (CLB-76) moves it on by the time spent paused.
+   */
   readonly startedAt: number | null;
   /** The blind level of the current (or last) hand; null in the lobby. */
   readonly blinds: BlindClock | null;
@@ -168,6 +171,26 @@ export interface Room {
   readonly rebuyable: readonly string[];
   /** True while the night waits for a rebuy because one player holds every chip (see NextHandOutcome). */
   readonly waitingForRebuy: boolean;
+  /**
+   * Set while the host has the game paused (CLB-76): the time it was paused, in epoch milliseconds
+   * (from the store's clock). Null while the game runs. While paused, `turn.endsAt` and
+   * `blinds.nextLevelAt` are frozen at their values from before the pause; see PausedClocks for the
+   * time that was left on them.
+   */
+  readonly pausedAt: number | null;
+  /** The time that was left on the turn and blind clocks when the game was paused; null while it runs. */
+  readonly pausedClocks: PausedClocks | null;
+}
+
+/** The time left on the clocks at the moment the game was paused (CLB-76). */
+export interface PausedClocks {
+  /** Milliseconds the acting player had left, or null if nobody was to act. */
+  readonly turnMsLeft: number | null;
+  /**
+   * Milliseconds until the next blind level, or null once blinds have stopped rising. 0 if the level
+   * had already started during the hand (it applies from the next hand).
+   */
+  readonly blindMsLeft: number | null;
 }
 
 export type RoomErrorReason =
@@ -182,7 +205,10 @@ export type RoomErrorReason =
   | "GAME_OVER"
   | "TURN_OVER"
   | "REBUY_NOT_ALLOWED"
-  | "PLAYER_NOT_FOUND";
+  | "PLAYER_NOT_FOUND"
+  | "PAUSED"
+  | "ALREADY_PAUSED"
+  | "NOT_PAUSED";
 
 export class RoomError extends Error {
   readonly reason: RoomErrorReason;
@@ -267,6 +293,8 @@ interface MutableRoom {
   pendingRebuys: string[];
   /** True once the finished hand has been applied to `table` and the night waits for a rebuy. */
   waitingForRebuy: boolean;
+  /** When the host paused the game (CLB-76), or null while it runs. */
+  pausedAt: number | null;
 }
 
 /**
@@ -337,6 +365,7 @@ export class RoomStore {
           rebuys: [],
           pendingRebuys: [],
           waitingForRebuy: false,
+          pausedAt: null,
         });
         return code;
       }
@@ -372,6 +401,8 @@ export class RoomStore {
       pendingRebuys: [...room.pendingRebuys],
       ...this.bustedNow(room),
       waitingForRebuy: room.waitingForRebuy,
+      pausedAt: room.pausedAt,
+      pausedClocks: room.pausedAt === null ? null : this.clocksLeft(room, room.pausedAt),
     };
   }
 
@@ -520,6 +551,7 @@ export class RoomStore {
     const room = this.requireRoom(code);
     if (room.phase === "over") throw new RoomError("GAME_OVER", "This night is over.");
     if (room.phase !== "playing" || room.hand === null) throw new RoomError("NO_GAME", "The game hasn't started yet.");
+    this.requireRunning(room);
     // An action sent for a turn that has already ended (for example, one the timer already played)
     // is rejected, even when the same player happens to be acting again.
     if (turnId !== undefined && room.turn?.id !== turnId) {
@@ -542,6 +574,8 @@ export class RoomStore {
   timeOut(code: unknown, turnId: number): PlayOutcome | null {
     const room = typeof code === "string" ? this.rooms.get(normalizeRoomCode(code)) : undefined;
     if (!room || room.phase !== "playing" || room.hand === null || room.turn?.id !== turnId) return null;
+    // A paused game's turn never times out (CLB-76); resuming gives the player the time they had left.
+    if (room.pausedAt !== null) return null;
     const action: Action = legalActions(room.hand.hand).some((a) => a.type === "check")
       ? { type: "check" }
       : { type: "fold" };
@@ -561,6 +595,7 @@ export class RoomStore {
       throw new RoomError("NO_GAME", "The game hasn't started yet.");
     }
     if (room.hand.result === null) throw new Error("The current hand is still being played.");
+    this.requireRunning(room);
     // Already settled and waiting for a rebuy: nothing to do until someone rebuys (see rebuy).
     if (room.waitingForRebuy) return { knockedOut: [], gameOver: null, waitingForRebuy: true };
     const outcome = this.settle(room, true);
@@ -583,6 +618,7 @@ export class RoomStore {
     if (room.phase !== "playing" || room.hand === null || room.table === null) {
       throw new RoomError("NO_GAME", "The game hasn't started yet.");
     }
+    this.requireRunning(room);
     if (room.pendingRebuys.includes(playerId)) {
       throw new RoomError("REBUY_NOT_ALLOWED", "Your rebuy is already in: you're dealt in from the next hand.");
     }
@@ -604,6 +640,38 @@ export class RoomStore {
     room.waitingForRebuy = false;
     this.dealNext(room);
     return { dealt: true };
+  }
+
+  /**
+   * The host pauses the game (CLB-76). The turn clock and the blind clock stop: while paused, no turn
+   * times out, no hand is dealt and actions and rebuys are rejected with PAUSED. Only while a game is
+   * being played: throws NO_GAME in the lobby, GAME_OVER once the night is over and ALREADY_PAUSED if it
+   * is already paused; nothing changes when it throws. Returns the time that was left on the clocks.
+   * Checking that the caller is the host is the connection layer's job.
+   */
+  pause(code: unknown): PausedClocks {
+    const room = this.requireRoom(code);
+    if (room.phase === "over") throw new RoomError("GAME_OVER", "This night is over.");
+    if (room.phase !== "playing") throw new RoomError("NO_GAME", "The game hasn't started yet.");
+    if (room.pausedAt !== null) throw new RoomError("ALREADY_PAUSED", "The game is already paused.");
+    room.pausedAt = this.now();
+    return this.clocksLeft(room, room.pausedAt);
+  }
+
+  /**
+   * The host resumes a paused game (CLB-76). Both clocks carry on with the time they had left: the
+   * current turn (same turn id, so the player's action still counts) now ends `turnMsLeft` from now, and
+   * the blind clock's start moves on by the time spent paused, so the next level comes exactly as much
+   * later. Throws NOT_PAUSED if the game isn't paused (nothing changes), GAME_OVER once the night is over.
+   */
+  resume(code: unknown): void {
+    const room = this.requireRoom(code);
+    if (room.phase === "over") throw new RoomError("GAME_OVER", "This night is over.");
+    if (room.phase !== "playing" || room.pausedAt === null) throw new RoomError("NOT_PAUSED", "The game isn't paused.");
+    const pausedFor = Math.max(0, this.now() - room.pausedAt);
+    room.pausedAt = null;
+    if (room.startedAt !== null) room.startedAt += pausedFor;
+    if (room.turn !== null) room.turn = { ...room.turn, endsAt: room.turn.endsAt + pausedFor };
   }
 
   /**
@@ -698,13 +766,14 @@ export class RoomStore {
   private finish(room: MutableRoom, how: Pick<GameOver, "reason" | "winner">, table: Table = room.table!): void {
     room.phase = "over";
     room.turn = null;
+    room.pausedAt = null;
     room.gameOver = { ...how, standings: finalStandings(room, table, room.busts) };
   }
 
   /**
    * Start a fresh turn clock for whoever the engine says acts next, or clear it if nobody can act.
    * Called every time the hand changes, so every action gets a new turn with the full time.
-   * (CLB-63's pause can keep `endsAt - now` and start the clock again from it.)
+   * Pausing (CLB-76) keeps the turn; resuming moves its `endsAt` on by the time spent paused.
    */
   private startTurn(room: MutableRoom): void {
     const h = room.hand?.hand;
@@ -719,6 +788,20 @@ export class RoomStore {
       id: room.lastTurnId,
       playerId: player.id,
       endsAt: this.now() + room.settings.turnTimerSeconds * 1000,
+    };
+  }
+
+  /** Rejects with PAUSED while the host has the game paused (CLB-76). */
+  private requireRunning(room: MutableRoom): void {
+    if (room.pausedAt !== null) throw new RoomError("PAUSED", "The game is paused. Wait for the host to resume it.");
+  }
+
+  /** The time left on the turn and blind clocks at `at` (epoch ms). */
+  private clocksLeft(room: MutableRoom, at: number): PausedClocks {
+    const next = this.blindClock(room)?.nextLevelAt ?? null;
+    return {
+      turnMsLeft: room.turn === null ? null : Math.max(0, room.turn.endsAt - at),
+      blindMsLeft: next === null ? null : Math.max(0, next - at),
     };
   }
 

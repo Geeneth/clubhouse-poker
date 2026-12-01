@@ -26,6 +26,8 @@ const CLIENT_MESSAGE_TYPES: readonly ClientMessageType[] = [
   "endNight",
   "rebuy",
   "kickPlayer",
+  "pause",
+  "resume",
 ];
 
 const SIMPLE_ACTIONS = ["fold", "check", "call", "allIn"] as const;
@@ -67,6 +69,12 @@ export function parseClientMessage(raw: string): ParseResult {
 
     case "endNight":
       return { ok: true, message: { type: "endNight" } };
+
+    case "pause":
+      return { ok: true, message: { type: "pause" } };
+
+    case "resume":
+      return { ok: true, message: { type: "resume" } };
 
     case "rebuy":
       // Nothing else is read: the server rebuys for the player this connection joined as.
