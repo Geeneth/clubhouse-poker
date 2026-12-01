@@ -3,3 +3,24 @@ import { ENGINE_NAME } from "@clubhouse/engine";
 
 export const SERVER_NAME = `clubhouse-server (${ENGINE_NAME})`;
 export * from "./rooms";
+// BlindSpeed is the same type in rooms.ts and protocol.ts; rooms.ts's is exported above.
+export { HEALTH_PATH, WS_PATH } from "./protocol";
+export type {
+  ClientMessage,
+  ClientMessageType,
+  CreateRoomMessage,
+  ErrorCode,
+  ErrorMessage,
+  JoinedMessage,
+  JoinRoomMessage,
+  Lobby,
+  LobbyMessage,
+  LobbyPlayer,
+  LobbySettings,
+  RoomCreatedMessage,
+  ServerMessage,
+  ServerMessageType,
+  StartGameMessage,
+  UpdateSettingsMessage,
+} from "./protocol";
+export * from "./server";

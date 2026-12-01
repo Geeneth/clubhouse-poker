@@ -6,6 +6,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "start": "pnpm --filter @clubhouse/server start",
     "test": "vitest run",
     "typecheck": "pnpm -r typecheck"
   },

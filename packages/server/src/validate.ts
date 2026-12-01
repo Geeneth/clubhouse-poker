@@ -1,0 +1,87 @@
+// Checks every incoming client message by hand (CLB-56). This is the trust boundary: nothing a
+// client sends is used until it has passed these checks. Ranges and game rules are checked later
+// by the room store and the engine; this file checks shapes and types.
+import type { ClientMessage, ClientMessageType, ErrorCode, LobbySettings } from "./protocol";
+
+/** Longest room code string accepted before trimming (codes are 4 letters; leave room for spaces). */
+export const MAX_ROOM_CODE_INPUT_LENGTH = 16;
+/** Longest nickname string accepted before trimming. The room store then limits it to 20 characters. */
+export const MAX_NICKNAME_INPUT_LENGTH = 100;
+
+export type ParseResult =
+  | { readonly ok: true; readonly message: ClientMessage }
+  | { readonly ok: false; readonly code: ErrorCode; readonly message: string; readonly requestType?: ClientMessageType };
+
+const CLIENT_MESSAGE_TYPES: readonly ClientMessageType[] = ["createRoom", "joinRoom", "updateSettings", "startGame"];
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const has = (o: Record<string, unknown>, key: string): boolean => Object.prototype.hasOwnProperty.call(o, key);
+
+const bad = (requestType: ClientMessageType, message: string): ParseResult => ({
+  ok: false,
+  code: "BAD_MESSAGE",
+  message,
+  requestType,
+});
+
+/** Parse and check one incoming text frame. Extra top-level fields are ignored. */
+export function parseClientMessage(raw: string): ParseResult {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return { ok: false, code: "BAD_JSON", message: "Messages must be valid JSON." };
+  }
+  if (!isPlainObject(data)) return { ok: false, code: "BAD_JSON", message: "Messages must be JSON objects." };
+
+  const type = has(data, "type") ? data.type : undefined;
+  if (typeof type !== "string" || !CLIENT_MESSAGE_TYPES.includes(type as ClientMessageType)) {
+    return { ok: false, code: "UNKNOWN_TYPE", message: "Unknown message type." };
+  }
+
+  switch (type as ClientMessageType) {
+    case "createRoom":
+      return { ok: true, message: { type: "createRoom" } };
+
+    case "startGame":
+      return { ok: true, message: { type: "startGame" } };
+
+    case "joinRoom": {
+      const roomCode = has(data, "roomCode") ? data.roomCode : undefined;
+      const nickname = has(data, "nickname") ? data.nickname : undefined;
+      if (typeof roomCode !== "string" || roomCode.length > MAX_ROOM_CODE_INPUT_LENGTH) {
+        return bad("joinRoom", "Enter a room code.");
+      }
+      if (typeof nickname !== "string" || nickname.length > MAX_NICKNAME_INPUT_LENGTH) {
+        return bad("joinRoom", "Enter a nickname.");
+      }
+      return { ok: true, message: { type: "joinRoom", roomCode, nickname } };
+    }
+
+    case "updateSettings": {
+      const settings = has(data, "settings") ? data.settings : undefined;
+      if (!isPlainObject(settings)) return bad("updateSettings", "Settings must be an object.");
+      const checked: { -readonly [K in keyof LobbySettings]?: LobbySettings[K] } = {};
+      for (const key of Object.keys(settings)) {
+        const value = settings[key];
+        switch (key) {
+          case "startingStack":
+          case "turnTimerSeconds":
+            if (typeof value !== "number") return bad("updateSettings", `${key} must be a number.`);
+            checked[key] = value;
+            break;
+          case "blindSpeed":
+            if (typeof value !== "string") return bad("updateSettings", "blindSpeed must be a string.");
+            // The room store checks it is one of the allowed speeds.
+            checked.blindSpeed = value as LobbySettings["blindSpeed"];
+            break;
+          default:
+            return bad("updateSettings", "Unknown setting.");
+        }
+      }
+      return { ok: true, message: { type: "updateSettings", settings: checked } };
+    }
+  }
+}
