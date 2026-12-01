@@ -171,8 +171,13 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   const proxyHops = options.proxyHops ?? 1;
   const joinLimiter = options.joinLimiter ?? new JoinLimiter({ now: () => clock.now() });
   const connections = new Map<WebSocket, Connection>();
-  /** The pending next-hand timer of each room, by room code. At most one per room. */
-  const nextHandTimers = new Map<string, unknown>();
+  /** The pending next-hand timer of each room and when it is due, by room code. At most one per room. */
+  const nextHandTimers = new Map<string, { readonly handle: unknown; readonly dueAt: number }>();
+  /**
+   * Rooms paused (CLB-76) while their next hand was waiting to be dealt: how many ms of the next-hand
+   * delay were left, by room code. Resuming starts the timer again with that much.
+   */
+  const pausedNextHand = new Map<string, number>();
   /** The running turn timer of each room and the turn it was set for, by room code. At most one per room. */
   const turnTimers = new Map<string, { readonly turnId: number; readonly handle: unknown }>();
   /** The pending deletion of each room with no connections left, by room code (CLB-64). */
@@ -221,8 +226,9 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
 
   const clearNextHand = (roomCode: string): void => {
     const timer = nextHandTimers.get(roomCode);
-    if (timer !== undefined) clock.clearTimeout(timer);
+    if (timer !== undefined) clock.clearTimeout(timer.handle);
     nextHandTimers.delete(roomCode);
+    pausedNextHand.delete(roomCode);
   };
 
   const clearTurnTimer = (roomCode: string): void => {
@@ -452,7 +458,10 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
    * or not the player is connected (invariant 26).
    */
   function syncTurnTimer(roomCode: string): void {
-    const turn = store.getRoom(roomCode)?.turn ?? null;
+    const room = store.getRoom(roomCode);
+    const turn = room?.turn ?? null;
+    // A paused game's turn timer is stopped (CLB-76); resuming sets it again for the time that was left.
+    if (room?.pausedAt != null) return clearTurnTimer(roomCode);
     const current = turnTimers.get(roomCode);
     if (current !== undefined && turn !== null && current.turnId === turn.id) return;
     clearTurnTimer(roomCode);
@@ -470,10 +479,13 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     turnTimers.set(roomCode, { turnId, handle });
   }
 
-  /** After a hand ends, wait nextHandDelayMs, then deal the next hand or, if the game is over, end the night. */
-  function scheduleNextHand(roomCode: string): void {
+  /**
+   * After a hand ends, wait `delayMs` (nextHandDelayMs, or what was left of it when the game was
+   * paused), then deal the next hand or, if the game is over, end the night.
+   */
+  function scheduleNextHand(roomCode: string, delayMs: number = nextHandDelayMs): void {
     clearNextHand(roomCode);
-    const timer = clock.setTimeout(() => {
+    const handle = clock.setTimeout(() => {
       nextHandTimers.delete(roomCode);
       try {
         const outcome = store.nextHand(roomCode);
@@ -485,8 +497,8 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
       } catch (e) {
         console.error("Unexpected error starting the next hand:", e);
       }
-    }, nextHandDelayMs);
-    nextHandTimers.set(roomCode, timer);
+    }, delayMs);
+    nextHandTimers.set(roomCode, { handle, dueAt: clock.now() + delayMs });
   }
 
   const handle = (ws: WebSocket, conn: Connection, message: ClientMessage): void => {
@@ -602,6 +614,29 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         disconnectKicked(removed.token);
         return broadcastLobby(conn.roomCode);
       }
+      case "pause": {
+        // Only the table screen that created the room (or reconnected with its host token) can pause (invariant 28).
+        if (conn.role !== "host" || conn.roomCode === null) {
+          return sendError(ws, "NOT_HOST", "Only the host can pause the game.", message.type);
+        }
+        store.pause(conn.roomCode);
+        // Stop the clocks: the turn timer, and the next hand if it was waiting to be dealt.
+        const waiting = nextHandTimers.get(conn.roomCode);
+        clearNextHand(conn.roomCode);
+        if (waiting !== undefined) pausedNextHand.set(conn.roomCode, Math.max(0, waiting.dueAt - clock.now()));
+        clearTurnTimer(conn.roomCode);
+        return broadcastHand(conn.roomCode, false);
+      }
+      case "resume": {
+        if (conn.role !== "host" || conn.roomCode === null) {
+          return sendError(ws, "NOT_HOST", "Only the host can resume the game.", message.type);
+        }
+        store.resume(conn.roomCode);
+        const nextHandLeft = pausedNextHand.get(conn.roomCode);
+        if (nextHandLeft !== undefined) scheduleNextHand(conn.roomCode, nextHandLeft);
+        // Sets the turn timer again for the time the player had left.
+        return broadcastHand(conn.roomCode, false);
+      }
       case "endNight": {
         if (conn.role !== "host" || conn.roomCode === null) {
           return sendError(ws, "NOT_HOST", "Only the host can end the night.", message.type);
@@ -669,8 +704,9 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         port,
         close: () =>
           new Promise<void>((done, fail) => {
-            for (const timer of nextHandTimers.values()) clock.clearTimeout(timer);
+            for (const timer of nextHandTimers.values()) clock.clearTimeout(timer.handle);
             nextHandTimers.clear();
+            pausedNextHand.clear();
             for (const timer of turnTimers.values()) clock.clearTimeout(timer.handle);
             turnTimers.clear();
             for (const timer of expiryTimers.values()) clock.clearTimeout(timer);

@@ -28,7 +28,11 @@ class Client {
     });
   }
 
-  send(message: ClientMessage | Record<string, unknown>): void {
+  // Overloads, not one `ClientMessage | Record<...>` parameter: once ClientMessage has 10 or more members
+  // TypeScript picks the member by `type` and rejects the deliberately wrong extra fields these tests send.
+  send(message: ClientMessage): void;
+  send(message: Record<string, unknown>): void;
+  send(message: object): void {
     this.ws.send(JSON.stringify(message));
   }
 
@@ -54,9 +58,11 @@ class Client {
   }
 
   /** Send a message and wait for the next `replies` messages. */
-  async request(message: ClientMessage | Record<string, unknown>, replies = 1): Promise<ServerMessage[]> {
+  async request(message: ClientMessage, replies?: number): Promise<ServerMessage[]>;
+  async request(message: Record<string, unknown>, replies?: number): Promise<ServerMessage[]>;
+  async request(message: object, replies = 1): Promise<ServerMessage[]> {
     const start = this.received.length;
-    this.send(message);
+    this.send(message as Record<string, unknown>);
     await this.waitFor(start + replies);
     return this.received.slice(start, start + replies);
   }

@@ -77,6 +77,9 @@ export function tableView(room: Room, connected: ReadonlySet<string>): TableView
     turnId: room.turn ? room.turn.id : null,
     players,
     waitingForRebuy: room.waitingForRebuy,
+    paused: room.pausedAt !== null,
+    pausedTurnMsLeft: room.pausedClocks ? room.pausedClocks.turnMsLeft : null,
+    pausedBlindMsLeft: room.pausedClocks ? room.pausedClocks.blindMsLeft : null,
   };
 }
 
@@ -110,7 +113,8 @@ export function playerView(room: Room, playerId: string, connected: ReadonlySet<
     table,
     playerId,
     hole: me ? me.hole.map(cardView) : null,
-    legalActions: myTurn ? legalActions(live.hand).map(legalActionView) : [],
+    // None while paused (CLB-76): nobody can act until the host resumes.
+    legalActions: myTurn && room.pausedAt === null ? legalActions(live.hand).map(legalActionView) : [],
     busted: room.busted.includes(playerId),
     canRebuy: room.rebuyable.includes(playerId),
     rebuyPending: room.pendingRebuys.includes(playerId),

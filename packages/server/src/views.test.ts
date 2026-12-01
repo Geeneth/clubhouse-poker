@@ -74,6 +74,9 @@ describe("tableView", () => {
         connected: true,
       })),
       waitingForRebuy: false,
+      paused: false,
+      pausedTurnMsLeft: null,
+      pausedBlindMsLeft: null,
     });
   });
 
