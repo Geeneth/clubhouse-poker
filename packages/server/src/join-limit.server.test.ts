@@ -111,9 +111,9 @@ afterEach(async () => {
   server = null;
 });
 
-async function start(trustProxy = true): Promise<void> {
+async function start(trustProxy = true, maxOpenRoomsPerIp?: number): Promise<void> {
   clock = new FakeClock();
-  server = await startServer({ port: 0, clock, store: new RoomStore({ now: clock.now }), trustProxy });
+  server = await startServer({ port: 0, clock, store: new RoomStore({ now: clock.now }), trustProxy, maxOpenRoomsPerIp });
 }
 
 async function connect(ip: string): Promise<Client> {
@@ -293,7 +293,8 @@ describe("failed joins are limited per IP (CLB-73)", () => {
     // The bug: 5 rooms, then one socket sends joinRoom for every code without waiting, with an empty
     // nickname. Missing rooms answered ROOM_NOT_FOUND and live lobbies INVALID_NICKNAME, so all 5 were
     // found in about 8 seconds. Here the live codes come early in the scan (after 20 misses).
-    await start(false);
+    // All 5 rooms come from this machine's one address, so lift the open-room limit (CLB-74) for this test.
+    await start(false, 5);
     const rooms = await Promise.all([1, 2, 3, 4, 5].map(() => createRoom()));
     const live = rooms.map((r) => r.code);
     const scan: string[] = [];

@@ -30,6 +30,13 @@ export const MAX_MESSAGE_BYTES = 16 * 1024;
 export const NEXT_HAND_DELAY_MS = 4000;
 /** How long a room lives after its last connection (table screen or phone) closes, in ms (CLB-64). */
 export const ROOM_EXPIRY_MS = 60 * 60 * 1000;
+/**
+ * How long a lobby that no player is in lives after its last connection closes, in ms (CLB-74).
+ * Rooms with players keep ROOM_EXPIRY_MS.
+ */
+export const EMPTY_LOBBY_EXPIRY_MS = 5 * 60 * 1000;
+/** Most rooms that can be open at once that were created from one IP address (CLB-74). */
+export const MAX_OPEN_ROOMS_PER_IP = 3;
 
 // Compile-time checks that the protocol's types match the room store's.
 const _settingsMatch: LobbySettings = {} as RoomSettings;
@@ -79,6 +86,10 @@ export interface StartServerOptions {
   readonly clock?: Clock;
   /** Milliseconds a room lives after its last connection closes. Defaults to ROOM_EXPIRY_MS. */
   readonly roomExpiryMs?: number;
+  /** Milliseconds a lobby with no players lives after its last connection closes. Defaults to EMPTY_LOBBY_EXPIRY_MS. */
+  readonly emptyLobbyExpiryMs?: number;
+  /** Most open rooms created from one IP address. Defaults to MAX_OPEN_ROOMS_PER_IP. */
+  readonly maxOpenRoomsPerIp?: number;
   /**
    * Take the client's IP address from X-Forwarded-For (CLB-73): the entry `proxyHops` from the right,
    * which the trusted proxy added, never a client-supplied one further left. Turn on only behind a
@@ -110,7 +121,7 @@ interface Connection {
   token: string | null;
   /** Set once a newer connection with the same token took over. Everything it sends is ignored. */
   replaced: boolean;
-  /** The client's IP address, for the failed-join limit (CLB-73). */
+  /** The client's IP address, for the failed-join limit (CLB-73) and the open-room limit (CLB-74). */
   readonly ip: string;
   /** Set once the server has started closing this connection. Everything it sends after that is ignored. */
   closing: boolean;
@@ -141,6 +152,8 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   const store = options.store ?? new RoomStore({ now: () => clock.now() });
   const nextHandDelayMs = options.nextHandDelayMs ?? NEXT_HAND_DELAY_MS;
   const roomExpiryMs = options.roomExpiryMs ?? ROOM_EXPIRY_MS;
+  const emptyLobbyExpiryMs = options.emptyLobbyExpiryMs ?? EMPTY_LOBBY_EXPIRY_MS;
+  const maxOpenRoomsPerIp = options.maxOpenRoomsPerIp ?? MAX_OPEN_ROOMS_PER_IP;
   const trustProxy = options.trustProxy ?? false;
   const proxyHops = options.proxyHops ?? 1;
   const joinLimiter = options.joinLimiter ?? new JoinLimiter({ now: () => clock.now() });
@@ -153,6 +166,29 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   const expiryTimers = new Map<string, unknown>();
   /** The live connection holding each token (host and player tokens). At most one per token. */
   const byToken = new Map<string, WebSocket>();
+  /** The codes of the open rooms each IP address created (CLB-74). A code leaves when its room is deleted. */
+  const roomsByIp = new Map<string, Set<string>>();
+  /** The IP address each open room was created from, by room code. */
+  const roomIp = new Map<string, string>();
+
+  const openRoomCount = (ip: string): number => roomsByIp.get(ip)?.size ?? 0;
+
+  const rememberRoom = (ip: string, roomCode: string): void => {
+    let codes = roomsByIp.get(ip);
+    if (!codes) roomsByIp.set(ip, (codes = new Set()));
+    codes.add(roomCode);
+    roomIp.set(roomCode, ip);
+  };
+
+  /** The room is gone: give its slot back to the IP address that created it. */
+  const forgetRoom = (roomCode: string): void => {
+    const ip = roomIp.get(roomCode);
+    roomIp.delete(roomCode);
+    if (ip === undefined) return;
+    const codes = roomsByIp.get(ip);
+    codes?.delete(roomCode);
+    if (codes?.size === 0) roomsByIp.delete(ip);
+  };
 
   /** Ids of the room's players whose phone is connected right now. */
   const connectedIds = (roomCode: string): Set<string> => {
@@ -185,19 +221,23 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   };
 
   /**
-   * If nobody (table screen or phone) is connected to the room any more, delete it after roomExpiryMs.
-   * On deletion every timer the room owns is cleared, so nothing fires on a deleted room.
+   * If nobody (table screen or phone) is connected to the room any more, delete it after roomExpiryMs,
+   * or after emptyLobbyExpiryMs if it's a lobby with no players in it (CLB-74). On deletion every timer
+   * the room owns is cleared, so nothing fires on a deleted room, and its creator's slot is freed.
    */
   const expireIfEmpty = (roomCode: string): void => {
-    if (!store.getRoom(roomCode)) return;
+    const room = store.getRoom(roomCode);
+    if (!room) return;
     for (const conn of connections.values()) if (conn.roomCode === roomCode) return;
     cancelExpiry(roomCode);
+    const emptyLobby = room.phase === "lobby" && room.players.length === 0;
     const timer = clock.setTimeout(() => {
       expiryTimers.delete(roomCode);
       clearNextHand(roomCode);
       clearTurnTimer(roomCode);
       store.deleteRoom(roomCode);
-    }, roomExpiryMs);
+      forgetRoom(roomCode);
+    }, emptyLobby ? emptyLobbyExpiryMs : roomExpiryMs);
     expiryTimers.set(roomCode, timer);
   };
 
@@ -372,7 +412,17 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         if (conn.roomCode !== null) {
           return sendError(ws, "ALREADY_IN_ROOM", "This screen is already in a room.", message.type);
         }
+        // One IP address can only have so many rooms open at once (CLB-74), so it can't fill the code space.
+        if (openRoomCount(conn.ip) >= maxOpenRoomsPerIp) {
+          return sendError(
+            ws,
+            "ROOM_LIMIT_REACHED",
+            `Your network already has ${maxOpenRoomsPerIp} rooms open. Use one of those, or try again a few minutes after closing one.`,
+            message.type,
+          );
+        }
         const roomCode = store.createRoom();
+        rememberRoom(conn.ip, roomCode);
         const hostToken = store.getRoom(roomCode)!.hostToken;
         conn.role = "host";
         conn.roomCode = roomCode;
@@ -532,6 +582,8 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
             for (const ws of wss.clients) ws.terminate();
             connections.clear();
             byToken.clear();
+            roomsByIp.clear();
+            roomIp.clear();
             wss.close();
             http.close((err) => (err ? fail(err) : done()));
           }),

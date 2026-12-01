@@ -367,6 +367,12 @@ export type ErrorCode =
    * JOIN_RATE_LIMITED_CLOSE_CODE right after this error. Try again in a minute.
    */
   | "JOIN_RATE_LIMITED"
+  /**
+   * This IP address already has MAX_OPEN_ROOMS_PER_IP rooms open (CLB-74), so no new room was made.
+   * The connection stays open. A slot frees up when one of those rooms is deleted: an empty lobby
+   * 5 minutes after its last connection closes, any other room an hour after.
+   */
+  | "ROOM_LIMIT_REACHED"
   /** Something went wrong on the server. Nothing changed. */
   | "INTERNAL_ERROR";
 
