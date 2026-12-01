@@ -211,6 +211,27 @@ describe("join room", () => {
     expect(store.getRoom(roomCode)!.players).toHaveLength(1);
   });
 
+  test("CLB-75: invisible and lookalike nicknames are rejected over the wire and nobody hears about them", async () => {
+    const { host, roomCode } = await createRoom();
+    await join(host, roomCode, "A");
+    const hostBefore = host.received.length;
+    const cases: [string, string][] = [
+      ["\u0000\u0000", "INVALID_NICKNAME"],
+      ["A\u200b", "INVALID_NICKNAME"],
+      ["a\nb", "INVALID_NICKNAME"],
+      ["\u202Eevil", "INVALID_NICKNAME"],
+      ["\uff21", "NICKNAME_TAKEN"],
+    ];
+    for (const [nickname, code] of cases) {
+      const phone = await connect();
+      const [err] = await phone.request({ type: "joinRoom", roomCode, nickname });
+      expect(err, JSON.stringify(nickname)).toMatchObject({ type: "error", code, requestType: "joinRoom" });
+    }
+    expect(await host.quietFor()).toBe(true);
+    expect(host.received).toHaveLength(hostBefore);
+    expect(store.getRoom(roomCode)!.players.map((p) => p.nickname)).toEqual(["A"]);
+  });
+
   test("a phone can't join twice on one connection", async () => {
     const { host, roomCode } = await createRoom();
     const { phone } = await join(host, roomCode, "Ada");

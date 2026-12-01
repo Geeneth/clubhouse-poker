@@ -17,6 +17,7 @@ import {
   type RandomInt as EngineRandomInt,
   type Table,
 } from "@clubhouse/engine";
+import { checkNickname, nicknameKey } from "./nickname";
 import { blindsForHand, dealHand, playAction, type LiveHand, type PlayOutcome } from "./play";
 
 /** Room codes use only these letters: no O, I or L, which are easily confused with 0, 1 and each other. */
@@ -25,8 +26,7 @@ export const ROOM_CODE_LENGTH = 4;
 /** How many times createRoom tries a fresh code before giving up (only if nearly every code is in use). */
 export const MAX_ROOM_CODE_ATTEMPTS = 100;
 
-export const MIN_NICKNAME_LENGTH = 1;
-export const MAX_NICKNAME_LENGTH = 20;
+export { MIN_NICKNAME_LENGTH, MAX_NICKNAME_LENGTH } from "./nickname";
 /** Most players a room holds; matches the engine's MAX_PLAYERS. */
 export const MAX_ROOM_PLAYERS = 8;
 
@@ -231,8 +231,6 @@ const sameSecret = (a: string, b: string): boolean => {
 export const normalizeRoomCode = (code: string): string => code.trim().toUpperCase();
 
 /** Character count that treats an emoji or other astral character as one character. */
-const charLength = (s: string): number => [...s].length;
-
 const isWholeInRange = (n: unknown, min: number, max: number): n is number =>
   typeof n === "number" && Number.isInteger(n) && n >= min && n <= max;
 
@@ -377,8 +375,9 @@ export class RoomStore {
   }
 
   /**
-   * Join a room's lobby with a nickname. The nickname is trimmed and must then be 1 to 20 characters
-   * and not already used in the room (ignoring case). Returns the new player's id and secret token.
+   * Join a room's lobby with a nickname. The nickname must pass `checkNickname` (trimmed, 1 to 20
+   * visible-or-space characters) and not match a name in the room after NFKC and
+   * lowercasing. Returns the new player's id and secret token.
    */
   joinRoom(code: unknown, nickname: unknown): JoinResult {
     const room = this.requireRoom(code);
@@ -387,17 +386,11 @@ export class RoomStore {
     if (room.players.length >= MAX_ROOM_PLAYERS) {
       throw new RoomError("ROOM_FULL", `This room is full (${MAX_ROOM_PLAYERS} players).`);
     }
-    if (typeof nickname !== "string") throw new RoomError("INVALID_NICKNAME", "Enter a nickname.");
-    const name = nickname.trim();
-    const length = charLength(name);
-    if (length < MIN_NICKNAME_LENGTH || length > MAX_NICKNAME_LENGTH) {
-      throw new RoomError(
-        "INVALID_NICKNAME",
-        `Nicknames must be ${MIN_NICKNAME_LENGTH} to ${MAX_NICKNAME_LENGTH} characters.`,
-      );
-    }
-    const lower = name.toLowerCase();
-    if (room.players.some((p) => p.nickname.toLowerCase() === lower)) {
+    const checked = checkNickname(nickname);
+    if (!checked.ok) throw new RoomError("INVALID_NICKNAME", checked.message);
+    const name = checked.name;
+    const key = nicknameKey(name);
+    if (room.players.some((p) => nicknameKey(p.nickname) === key)) {
       throw new RoomError("NICKNAME_TAKEN", `"${name}" is already taken in this room. Pick another nickname.`);
     }
     const player: RoomPlayer = { id: randomUUID(), nickname: name, token: newToken() };
