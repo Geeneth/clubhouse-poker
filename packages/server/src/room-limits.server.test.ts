@@ -144,7 +144,8 @@ afterEach(async () => {
 async function start(): Promise<void> {
   clock = new FakeClock();
   store = new RoomStore({ now: clock.now });
-  server = await startServer({ port: 0, clock, store, trustProxy: true });
+  // Lobby seats never time out here (CLB-79), so a lobby with a player keeps them for the whole test.
+  server = await startServer({ port: 0, clock, store, trustProxy: true, lobbySeatTimeoutMs: 24 * HOUR });
 }
 
 async function connect(ip: string): Promise<Client> {

@@ -142,7 +142,9 @@ async function connect(): Promise<Client> {
 async function lobby(nicknames: string[]) {
   const clock = new FakeClock();
   const store = new RoomStore({ shuffleRandomInt: seededRandomInt(9), now: clock.now });
-  server = await startServer({ port: 0, host: "127.0.0.1", store, clock });
+  // These tests are about room expiry, so lobby seats never time out here (CLB-79 is tested in
+  // lobby-seat.server.test.ts, including how removing the last player leads to the empty-lobby rule).
+  server = await startServer({ port: 0, host: "127.0.0.1", store, clock, lobbySeatTimeoutMs: 24 * HOUR });
   const host = await connect();
   host.send({ type: "createRoom" });
   await host.until((c) => c.last("roomCreated") !== undefined);

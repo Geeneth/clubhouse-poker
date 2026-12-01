@@ -25,6 +25,12 @@ export interface LobbySettings {
 export interface LobbyPlayer {
   readonly id: string;
   readonly nickname: string;
+  /**
+   * Whether the player's phone is connected right now (CLB-79). In the lobby, a player who stays
+   * disconnected for LOBBY_SEAT_TIMEOUT_MS loses their seat. Kept up to date in every lobby message
+   * sent while the room is in the lobby; once the game starts, the table view's flag is the live one.
+   */
+  readonly connected: boolean;
 }
 
 export interface Lobby {

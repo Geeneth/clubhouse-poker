@@ -175,8 +175,8 @@ describe("join room", () => {
     await ada.phone.waitFor(3);
 
     const expectedPlayers = [
-      { id: ada.joined.playerId, nickname: "Ada" },
-      { id: bob.joined.playerId, nickname: "Bob" },
+      { id: ada.joined.playerId, nickname: "Ada", connected: true },
+      { id: bob.joined.playerId, nickname: "Bob", connected: true },
     ];
     for (const c of [host, ada.phone, bob.phone]) {
       expect(lobbyOf(c.last()).players).toEqual(expectedPlayers);
@@ -434,7 +434,10 @@ test("lobbyView copies only allowed fields and never the token", () => {
   const s = new RoomStore();
   const code = s.createRoom();
   const { token } = s.joinRoom(code, "Ada");
-  const view = lobbyView(s.getRoom(code)!);
+  const view = lobbyView(s.getRoom(code)!, new Set());
   expect(JSON.stringify(view)).not.toContain(token);
-  expect(Object.keys(view.players[0]!).sort()).toEqual(["id", "nickname"]);
+  expect(Object.keys(view.players[0]!).sort()).toEqual(["connected", "id", "nickname"]);
+  expect(view.players[0]!.connected).toBe(false);
+  const ada = s.getRoom(code)!.players[0]!.id;
+  expect(lobbyView(s.getRoom(code)!, new Set([ada])).players[0]!.connected).toBe(true);
 });
