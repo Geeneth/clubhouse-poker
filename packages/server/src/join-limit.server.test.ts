@@ -1,5 +1,6 @@
 // The per-IP limit on failed joins (CLB-73), over real WebSockets. Clients fake their IP with the
-// X-Forwarded-For header (the server runs with trustProxy on), and time is a fake clock.
+// X-Forwarded-For header (the server runs with trustProxy on and trusts its last entry), and time is a
+// fake clock.
 import { afterEach, describe, expect, test } from "vitest";
 import { WebSocket } from "ws";
 import { JOIN_FAILURE_WINDOW_MS, MAX_FAILED_JOINS } from "./join-limit";
@@ -265,6 +266,27 @@ describe("failed joins are limited per IP (CLB-73)", () => {
     c.send({ type: "joinRoom", roomCode: code, nickname: "Stranger" });
     await c.until((x) => x.closed);
     expect(c.errors().at(-1)?.code).toBe("JOIN_RATE_LIMITED");
+  });
+
+  test("with trustProxy, a faked leading X-Forwarded-For entry on each connection doesn't escape the limit", async () => {
+    // The proxy appends the real address after whatever X-Forwarded-For the client sent, so a
+    // scanner can put a fresh fake address first on every connection. Only the last entry counts.
+    await start();
+    const { code } = await createRoom();
+    for (let i = 0; i < MAX_FAILED_JOINS; i++) {
+      const c = await connect(`10.9.${i}.1, ${A}`);
+      expect((await failJoin(c, i, [code])).code).toBe("ROOM_NOT_FOUND");
+    }
+    const c = await connect(`10.9.99.1, ${A}`);
+    c.send({ type: "joinRoom", roomCode: code, nickname: "Stranger" });
+    await c.until((x) => x.closed);
+    expect(c.errors().at(-1)?.code).toBe("JOIN_RATE_LIMITED");
+    expect(c.closeCode).toBe(JOIN_RATE_LIMITED_CLOSE_CODE);
+    expect(c.all("joined")).toEqual([]);
+    // The real address B, even with A faked in front, is still fine.
+    const b = await connect(`${A}, ${B}`);
+    expect((await failJoin(b, 50, [code])).code).toBe("ROOM_NOT_FOUND");
+    expect(b.closed).toBe(false);
   });
 
   test("the original scan is stopped: one socket firing every code can't find the live rooms", async () => {

@@ -80,10 +80,13 @@ export interface StartServerOptions {
   /** Milliseconds a room lives after its last connection closes. Defaults to ROOM_EXPIRY_MS. */
   readonly roomExpiryMs?: number;
   /**
-   * Take the client's IP address from the first X-Forwarded-For entry (CLB-73). Turn on only behind a
-   * proxy that sets it, like Render's; otherwise clients can fake it. Defaults to false (the socket address).
+   * Take the client's IP address from X-Forwarded-For (CLB-73): the entry `proxyHops` from the right,
+   * which the trusted proxy added, never a client-supplied one further left. Turn on only behind a
+   * proxy, like Render's; otherwise clients can fake it. Defaults to false (the socket address).
    */
   readonly trustProxy?: boolean;
+  /** How many trusted proxies are in front of the server, when trustProxy is on. Defaults to 1. */
+  readonly proxyHops?: number;
   /** Failed joins per IP address. Defaults to MAX_FAILED_JOINS per JOIN_FAILURE_WINDOW_MS, timed with `clock`. */
   readonly joinLimiter?: JoinLimiter;
 }
@@ -139,6 +142,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   const nextHandDelayMs = options.nextHandDelayMs ?? NEXT_HAND_DELAY_MS;
   const roomExpiryMs = options.roomExpiryMs ?? ROOM_EXPIRY_MS;
   const trustProxy = options.trustProxy ?? false;
+  const proxyHops = options.proxyHops ?? 1;
   const joinLimiter = options.joinLimiter ?? new JoinLimiter({ now: () => clock.now() });
   const connections = new Map<WebSocket, Connection>();
   /** The pending next-hand timer of each room, by room code. At most one per room. */
@@ -500,7 +504,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
       roomCode: null,
       token: null,
       replaced: false,
-      ip: clientIp(req, { trustProxy }),
+      ip: clientIp(req, { trustProxy, proxyHops }),
       closing: false,
     };
     connections.set(ws, conn);
