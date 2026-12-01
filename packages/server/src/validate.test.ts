@@ -1,5 +1,11 @@
 import { describe, expect, test } from "vitest";
-import { MAX_NICKNAME_INPUT_LENGTH, MAX_ROOM_CODE_INPUT_LENGTH, MAX_TOKEN_INPUT_LENGTH, parseClientMessage } from "./validate";
+import {
+  MAX_NICKNAME_INPUT_LENGTH,
+  MAX_PLAYER_ID_INPUT_LENGTH,
+  MAX_ROOM_CODE_INPUT_LENGTH,
+  MAX_TOKEN_INPUT_LENGTH,
+  parseClientMessage,
+} from "./validate";
 
 describe("parseClientMessage", () => {
   test("accepts each client message and keeps only known fields", () => {
@@ -123,5 +129,24 @@ describe("parseClientMessage: act", () => {
     [JSON.stringify({ type: "reconnect", roomCode: "A".repeat(MAX_ROOM_CODE_INPUT_LENGTH + 1), token: "t" })],
   ])("rejects %s", (raw) => {
     expect(parseClientMessage(raw)).toMatchObject({ ok: false, code: "BAD_MESSAGE", requestType: "reconnect" });
+  });
+});
+
+describe("parseClientMessage: kickPlayer (CLB-77)", () => {
+  test("accepts a player id and keeps only that", () => {
+    expect(parseClientMessage('{"type":"kickPlayer","playerId":"abc","roomCode":"ABCD","isHost":true}')).toEqual({
+      ok: true,
+      message: { type: "kickPlayer", playerId: "abc" },
+    });
+  });
+
+  test.each([
+    ['{"type":"kickPlayer"}'],
+    ['{"type":"kickPlayer","playerId":null}'],
+    ['{"type":"kickPlayer","playerId":7}'],
+    ['{"type":"kickPlayer","playerId":["abc"]}'],
+    [`{"type":"kickPlayer","playerId":"${"a".repeat(MAX_PLAYER_ID_INPUT_LENGTH + 1)}"}`],
+  ])("rejects %s with BAD_MESSAGE", (raw) => {
+    expect(parseClientMessage(raw)).toMatchObject({ ok: false, code: "BAD_MESSAGE", requestType: "kickPlayer" });
   });
 });
