@@ -18,7 +18,9 @@ import type { Room } from "./rooms";
 
 export const cardView = (c: Card): CardView => ({ rank: c.rank, suit: c.suit });
 
-const nicknameOf = (room: Room, id: string): string => room.players.find((p) => p.id === id)?.nickname ?? "";
+// A player kicked during a hand (CLB-78) still shows, folded, until that hand is over.
+const nicknameOf = (room: Room, id: string): string =>
+  room.players.find((p) => p.id === id)?.nickname ?? room.kicked.find((k) => k.id === id)?.nickname ?? "";
 
 function idAtSeat(live: LiveHand, seat: number): string {
   const p = live.hand.players.find((x) => x.seat === seat);

@@ -10,3 +10,4 @@ export * from "./showdown";
 export * from "./game";
 export * from "./blinds";
 export * from "./rebuy";
+export * from "./kick";

@@ -218,8 +218,8 @@ describe("the host ends the night (CLB-58)", () => {
     const b = store.joinRoom(code, "Bob").playerId;
     const over = store.endNight(code);
     expect(over.standings).toEqual([
-      { place: 1, playerId: a, nickname: "Ada", chips: 1000 },
-      { place: 2, playerId: b, nickname: "Bob", chips: 1000 },
+      { place: 1, playerId: a, nickname: "Ada", chips: 1000, kicked: false },
+      { place: 2, playerId: b, nickname: "Bob", chips: 1000, kicked: false },
     ]);
     expectRoomError(() => store.startGame(code), "GAME_OVER");
   });
@@ -238,7 +238,7 @@ describe("final standings", () => {
     const s = finalStandings(room, table([0, 0, 400, 0]), busts);
     expect(s.map((x) => x.playerId)).toEqual(["c", "a", "d", "b"]);
     expect(s.map((x) => x.place)).toEqual([1, 2, 3, 4]);
-    expect(s[0]).toEqual({ place: 1, playerId: "c", nickname: "C", chips: 400 });
+    expect(s[0]).toEqual({ place: 1, playerId: "c", nickname: "C", chips: 400, kicked: false });
   });
 
   test("players busted in the same hand: the one who started it with more chips ranks higher", () => {
