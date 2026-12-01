@@ -166,6 +166,12 @@ export type ReconnectedMessage =
 export const REPLACED_CLOSE_CODE = 4001;
 
 /**
+ * WebSocket close code sent after a `JOIN_RATE_LIMITED` error (CLB-73): this IP address has had too
+ * many failed joins in the last minute. Clients should wait a minute before trying again.
+ */
+export const JOIN_RATE_LIMITED_CLOSE_CODE = 4002;
+
+/**
  * Sent to the older connection when the same token connects again; the server then closes it with
  * REPLACED_CLOSE_CODE and ignores anything else it sends. Clients should not reconnect on this.
  */
@@ -355,10 +361,19 @@ export type ErrorCode =
   | "TURN_OVER"
   /** The rebuy was rejected: the player isn't busted, has already rebought or already has a rebuy in. */
   | "REBUY_NOT_ALLOWED"
+  /**
+   * Too many failed joins (wrong room code, or a room that has started or ended) from this IP address
+   * in the last minute (CLB-73). The join wasn't tried, and the server closes the connection with
+   * JOIN_RATE_LIMITED_CLOSE_CODE right after this error. Try again in a minute.
+   */
+  | "JOIN_RATE_LIMITED"
   /** Something went wrong on the server. Nothing changed. */
   | "INTERNAL_ERROR";
 
-/** Sent only to the connection whose message was rejected. Nothing changed; the connection stays open. */
+/**
+ * Sent only to the connection whose message was rejected. Nothing changed; the connection stays open,
+ * except after JOIN_RATE_LIMITED.
+ */
 export interface ErrorMessage {
   readonly type: "error";
   readonly code: ErrorCode;

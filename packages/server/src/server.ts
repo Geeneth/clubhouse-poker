@@ -6,8 +6,11 @@ import type { AddressInfo } from "node:net";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { TableError } from "@clubhouse/engine";
 import { RoomError, RoomStore, type GameOver, type Room, type RoomErrorReason, type RoomSettings } from "./rooms";
+import { clientIp } from "./client-ip";
+import { JoinLimiter } from "./join-limit";
 import {
   HEALTH_PATH,
+  JOIN_RATE_LIMITED_CLOSE_CODE,
   REPLACED_CLOSE_CODE,
   WS_PATH,
   type ClientMessage,
@@ -76,6 +79,13 @@ export interface StartServerOptions {
   readonly clock?: Clock;
   /** Milliseconds a room lives after its last connection closes. Defaults to ROOM_EXPIRY_MS. */
   readonly roomExpiryMs?: number;
+  /**
+   * Take the client's IP address from the first X-Forwarded-For entry (CLB-73). Turn on only behind a
+   * proxy that sets it, like Render's; otherwise clients can fake it. Defaults to false (the socket address).
+   */
+  readonly trustProxy?: boolean;
+  /** Failed joins per IP address. Defaults to MAX_FAILED_JOINS per JOIN_FAILURE_WINDOW_MS, timed with `clock`. */
+  readonly joinLimiter?: JoinLimiter;
 }
 
 export interface RunningServer {
@@ -97,7 +107,17 @@ interface Connection {
   token: string | null;
   /** Set once a newer connection with the same token took over. Everything it sends is ignored. */
   replaced: boolean;
+  /** The client's IP address, for the failed-join limit (CLB-73). */
+  readonly ip: string;
+  /** Set once the server has started closing this connection. Everything it sends after that is ignored. */
+  closing: boolean;
 }
+
+/**
+ * Join failures that count towards the per-IP limit (CLB-73): the ones a stranger guessing codes gets.
+ * A wrong nickname, a taken nickname or a full room means the code was right, so those don't count.
+ */
+const COUNTED_JOIN_FAILURES: ReadonlySet<RoomErrorReason> = new Set(["ROOM_NOT_FOUND", "GAME_STARTED", "GAME_OVER"]);
 
 /** Build the lobby every client sees from an allow-list of fields. Never includes tokens. */
 export function lobbyView(room: Room): Lobby {
@@ -118,6 +138,8 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   const store = options.store ?? new RoomStore({ now: () => clock.now() });
   const nextHandDelayMs = options.nextHandDelayMs ?? NEXT_HAND_DELAY_MS;
   const roomExpiryMs = options.roomExpiryMs ?? ROOM_EXPIRY_MS;
+  const trustProxy = options.trustProxy ?? false;
+  const joinLimiter = options.joinLimiter ?? new JoinLimiter({ now: () => clock.now() });
   const connections = new Map<WebSocket, Connection>();
   /** The pending next-hand timer of each room, by room code. At most one per room. */
   const nextHandTimers = new Map<string, unknown>();
@@ -359,7 +381,20 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         if (conn.roomCode !== null) {
           return sendError(ws, "ALREADY_IN_ROOM", "This device is already in a room.", message.type);
         }
-        const joined = store.joinRoom(message.roomCode, message.nickname);
+        // Too many failed joins from this IP lately: refuse without looking the room up, and close.
+        if (joinLimiter.isBlocked(conn.ip)) {
+          sendError(ws, "JOIN_RATE_LIMITED", "Too many wrong room codes. Wait a minute and try again.", message.type);
+          conn.closing = true;
+          ws.close(JOIN_RATE_LIMITED_CLOSE_CODE, "Too many failed joins");
+          return;
+        }
+        let joined;
+        try {
+          joined = store.joinRoom(message.roomCode, message.nickname);
+        } catch (e) {
+          if (e instanceof RoomError && COUNTED_JOIN_FAILURES.has(e.reason)) joinLimiter.recordFailure(conn.ip);
+          throw e;
+        }
         const room = store.getRoom(message.roomCode)!;
         cancelExpiry(room.code);
         conn.role = "player";
@@ -432,7 +467,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
 
   const onMessage = (ws: WebSocket, conn: Connection, data: RawData, isBinary: boolean): void => {
     // A connection that a newer one took over is ignored completely.
-    if (conn.replaced) return;
+    if (conn.replaced || conn.closing) return;
     if (isBinary) return sendError(ws, "BAD_JSON", "Messages must be JSON text.");
     const parsed = parseClientMessage(data.toString());
     if (!parsed.ok) return sendError(ws, parsed.code, parsed.message, parsed.requestType);
@@ -459,8 +494,15 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   });
 
   const wss = new WebSocketServer({ server: http, path: WS_PATH, maxPayload: MAX_MESSAGE_BYTES });
-  wss.on("connection", (ws) => {
-    const conn: Connection = { role: null, roomCode: null, token: null, replaced: false };
+  wss.on("connection", (ws, req) => {
+    const conn: Connection = {
+      role: null,
+      roomCode: null,
+      token: null,
+      replaced: false,
+      ip: clientIp(req, { trustProxy }),
+      closing: false,
+    };
     connections.set(ws, conn);
     ws.on("message", (data, isBinary) => onMessage(ws, conn, data, isBinary));
     // The player keeps their seat when their connection closes, and can come back with `reconnect`.

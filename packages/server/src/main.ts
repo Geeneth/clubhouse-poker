@@ -1,7 +1,9 @@
-// Entry point: start the game server on PORT (default 3000).
+// Entry point: start the game server on PORT (default 3000). Behind Render's proxy (or with
+// TRUST_PROXY=true) client IPs come from X-Forwarded-For.
+import { trustProxyFromEnv } from "./client-ip";
 import { portFromEnv, startServer } from "./server";
 
-const server = await startServer({ port: portFromEnv(process.env.PORT) });
+const server = await startServer({ port: portFromEnv(process.env.PORT), trustProxy: trustProxyFromEnv(process.env) });
 console.log(`Clubhouse Poker server listening on port ${server.port}`);
 
 const shutdown = () => {
