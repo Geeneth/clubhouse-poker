@@ -71,6 +71,8 @@ export function tableView(room: Room, connected: ReadonlySet<string>): TableView
     smallBlind: idAtSeat(live, h.smallBlindSeat),
     bigBlind: idAtSeat(live, h.bigBlindSeat),
     toAct: h.toAct === null ? null : idAtSeat(live, h.toAct),
+    turnEndsAt: room.turn ? room.turn.endsAt : null,
+    turnId: room.turn ? room.turn.id : null,
     players,
   };
 }

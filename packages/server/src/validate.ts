@@ -104,7 +104,10 @@ export function parseClientMessage(raw: string): ParseResult {
       } else {
         return bad("act", "Unknown action.");
       }
-      return { ok: true, message: { type: "act", action: checked } };
+      const turnId = has(data, "turnId") ? data.turnId : undefined;
+      if (turnId === undefined) return { ok: true, message: { type: "act", action: checked } };
+      if (typeof turnId !== "number" || !Number.isSafeInteger(turnId)) return bad("act", "turnId must be a whole number.");
+      return { ok: true, message: { type: "act", action: checked, turnId } };
     }
 
     case "updateSettings": {

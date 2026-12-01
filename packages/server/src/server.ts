@@ -44,6 +44,23 @@ export function portFromEnv(value: string | undefined): number {
   return port;
 }
 
+/**
+ * The server's clock and timers: the turn timer and the next-hand delay use these. Defaults to the real
+ * Date.now, setTimeout and clearTimeout; tests pass a fake one so they never wait in real time.
+ * Give the room store the same `now` (RoomStoreOptions.now), since turn deadlines are read from it.
+ */
+export interface Clock {
+  now(): number;
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+export const realClock: Clock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
 export interface StartServerOptions {
   /** Port to listen on. 0 picks a free port (tests). Defaults to DEFAULT_PORT. */
   readonly port?: number;
@@ -53,6 +70,8 @@ export interface StartServerOptions {
   readonly store?: RoomStore;
   /** Milliseconds between a hand ending and the next one starting. Defaults to NEXT_HAND_DELAY_MS; tests pass a short one. */
   readonly nextHandDelayMs?: number;
+  /** Clock and timers. Defaults to realClock. */
+  readonly clock?: Clock;
 }
 
 export interface RunningServer {
@@ -91,11 +110,14 @@ export function lobbyView(room: Room): Lobby {
 }
 
 export function startServer(options: StartServerOptions = {}): Promise<RunningServer> {
-  const store = options.store ?? new RoomStore();
+  const clock = options.clock ?? realClock;
+  const store = options.store ?? new RoomStore({ now: () => clock.now() });
   const nextHandDelayMs = options.nextHandDelayMs ?? NEXT_HAND_DELAY_MS;
   const connections = new Map<WebSocket, Connection>();
   /** The pending next-hand timer of each room, by room code. At most one per room. */
-  const nextHandTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const nextHandTimers = new Map<string, unknown>();
+  /** The running turn timer of each room and the turn it was set for, by room code. At most one per room. */
+  const turnTimers = new Map<string, { readonly turnId: number; readonly handle: unknown }>();
   /** The live connection holding each token (host and player tokens). At most one per token. */
   const byToken = new Map<string, WebSocket>();
 
@@ -112,8 +134,14 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
 
   const clearNextHand = (roomCode: string): void => {
     const timer = nextHandTimers.get(roomCode);
-    if (timer !== undefined) clearTimeout(timer);
+    if (timer !== undefined) clock.clearTimeout(timer);
     nextHandTimers.delete(roomCode);
+  };
+
+  const clearTurnTimer = (roomCode: string): void => {
+    const timer = turnTimers.get(roomCode);
+    if (timer !== undefined) clock.clearTimeout(timer.handle);
+    turnTimers.delete(roomCode);
   };
 
   const send = (ws: WebSocket, message: ServerMessage): void => {
@@ -159,6 +187,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
       for (const [ws, conn] of connections) if (conn.roomCode === room.code) send(ws, message);
       scheduleNextHand(room.code);
     }
+    syncTurnTimer(room.code);
   };
 
   /** Tell everyone in the room the night is over, with the final standings. */
@@ -170,6 +199,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   });
 
   const broadcastGameOver = (roomCode: string, over: GameOver): void => {
+    clearTurnTimer(roomCode);
     broadcastLobby(roomCode);
     const message = gameOverMessage(over);
     for (const [ws, conn] of connections) if (conn.roomCode === roomCode) send(ws, message);
@@ -233,10 +263,35 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     if (room.gameOver) send(ws, gameOverMessage(room.gameOver));
   };
 
+  /**
+   * Make the room's turn timer match its current turn (CLB-60): keep it if it's already set for this
+   * turn, otherwise cancel it and, if someone is to act, set one for when their time runs out. The
+   * timer remembers its turn, and the store ignores it if that turn has already ended. It runs whether
+   * or not the player is connected (invariant 26).
+   */
+  function syncTurnTimer(roomCode: string): void {
+    const turn = store.getRoom(roomCode)?.turn ?? null;
+    const current = turnTimers.get(roomCode);
+    if (current !== undefined && turn !== null && current.turnId === turn.id) return;
+    clearTurnTimer(roomCode);
+    if (turn === null) return;
+    const turnId = turn.id;
+    const handle = clock.setTimeout(() => {
+      if (turnTimers.get(roomCode)?.turnId === turnId) turnTimers.delete(roomCode);
+      try {
+        const outcome = store.timeOut(roomCode, turnId);
+        if (outcome?.ok) broadcastHand(roomCode, outcome.live.result !== null);
+      } catch (e) {
+        console.error("Unexpected error when a turn timed out:", e);
+      }
+    }, Math.max(0, turn.endsAt - clock.now()));
+    turnTimers.set(roomCode, { turnId, handle });
+  }
+
   /** After a hand ends, wait nextHandDelayMs, then deal the next hand or, if the game is over, end the night. */
   function scheduleNextHand(roomCode: string): void {
     clearNextHand(roomCode);
-    const timer = setTimeout(() => {
+    const timer = clock.setTimeout(() => {
       nextHandTimers.delete(roomCode);
       try {
         const outcome = store.nextHand(roomCode);
@@ -306,7 +361,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         if (!player || conn.roomCode === null) {
           return sendError(ws, "NOT_A_PLAYER", "Only a player in this room can act.", message.type);
         }
-        const outcome = store.act(conn.roomCode, player.id, message.action);
+        const outcome = store.act(conn.roomCode, player.id, message.action, message.turnId);
         if (!outcome.ok) return sendError(ws, "ACTION_REJECTED", outcome.reason, message.type);
         return broadcastHand(conn.roomCode, outcome.live.result !== null);
       }
@@ -322,6 +377,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         }
         const over = store.endNight(conn.roomCode);
         clearNextHand(conn.roomCode);
+        clearTurnTimer(conn.roomCode);
         return broadcastGameOver(conn.roomCode, over);
       }
     }
@@ -374,8 +430,10 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         port,
         close: () =>
           new Promise<void>((done, fail) => {
-            for (const timer of nextHandTimers.values()) clearTimeout(timer);
+            for (const timer of nextHandTimers.values()) clock.clearTimeout(timer);
             nextHandTimers.clear();
+            for (const timer of turnTimers.values()) clock.clearTimeout(timer.handle);
+            turnTimers.clear();
             for (const ws of wss.clients) ws.terminate();
             connections.clear();
             byToken.clear();

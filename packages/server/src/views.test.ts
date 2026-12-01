@@ -14,8 +14,11 @@ function cardsIn(value: unknown, out: string[] = []): string[] {
   return out;
 }
 
+/** The fixed clock the views' store reads, in epoch ms. */
+const NOW = 1_700_000_000_000;
+
 function setup(nicknames = ["Ada", "Bob", "Cy"], seed = 7) {
-  const store = new RoomStore({ shuffleRandomInt: seededRandomInt(seed) });
+  const store = new RoomStore({ shuffleRandomInt: seededRandomInt(seed), now: () => NOW });
   const code = store.createRoom();
   const joined = nicknames.map((n) => store.joinRoom(code, n));
   store.startGame(code);
@@ -57,6 +60,8 @@ describe("tableView", () => {
       smallBlind: idAt(h.smallBlindSeat),
       bigBlind: idAt(h.bigBlindSeat),
       toAct: idAt(h.toAct!),
+      turnEndsAt: NOW + 30_000,
+      turnId: room().turn!.id,
       players: joined.map((j, seat) => ({
         id: j.playerId,
         nickname: j.nickname,
@@ -67,6 +72,34 @@ describe("tableView", () => {
         connected: true,
       })),
     });
+  });
+
+  test("includes when the acting player's time runs out, in the table and player views (CLB-60)", () => {
+    const { store, code, room, toAct } = setup();
+    const first = room().turn!;
+    expect(first.playerId).toBe(toAct());
+    const view = tableView(room(), everyone(room()))!;
+    expect(view.turnEndsAt).toBe(NOW + 30_000);
+    expect(view.turnId).toBe(first.id);
+    for (const p of room().players) {
+      const pv = playerView(room(), p.id, everyone(room()))!;
+      expect(pv.table.turnEndsAt).toBe(NOW + 30_000);
+      expect(pv.table.turnId).toBe(first.id);
+    }
+    // After an action it's a new turn.
+    expect(store.act(code, toAct(), { type: "call" }).ok).toBe(true);
+    const next = tableView(room(), everyone(room()))!;
+    expect(next.turnId).not.toBe(first.id);
+    expect(next.turnEndsAt).toBe(NOW + 30_000);
+  });
+
+  test("has no turn deadline once nobody can act", () => {
+    const { store, code, room, toAct } = setup(["Ada", "Bob"]);
+    expect(store.act(code, toAct(), { type: "fold" }).ok).toBe(true);
+    const view = tableView(room(), everyone(room()))!;
+    expect(view.toAct).toBeNull();
+    expect(view.turnEndsAt).toBeNull();
+    expect(view.turnId).toBeNull();
   });
 
   test("shows which players are disconnected (CLB-59)", () => {
