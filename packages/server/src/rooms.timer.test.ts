@@ -159,3 +159,52 @@ describe("late actions", () => {
     expect(store.act(code, bb, { type: "check" }, room().turn!.id).ok).toBe(true);
   });
 });
+
+describe("timeout fallbacks (CLB-82)", () => {
+  test("foldTimedOut folds the timed-out player even when they could check", () => {
+    const { store, code, room, toAct, statusOf } = setup(["Ada", "Bob"]);
+    // Heads-up: the small blind calls, then the big blind could check.
+    store.act(code, toAct(), { type: "call" });
+    const bb = toAct();
+    expect(legalActions(room().hand!.hand).some((a) => a.type === "check")).toBe(true);
+    const outcome = store.foldTimedOut(code, room().turn!.id);
+    expect(outcome?.ok).toBe(true);
+    expect(statusOf(bb)).toBe("folded");
+  });
+
+  test("foldTimedOut moves the turn on with a fresh clock", () => {
+    const { store, code, room, toAct, statusOf, tick, now } = setup(["Ada", "Bob", "Cy"]);
+    const slow = toAct();
+    const turn = room().turn!;
+    tick(30_000);
+    expect(store.foldTimedOut(code, turn.id)?.ok).toBe(true);
+    expect(statusOf(slow)).toBe("folded");
+    expect(room().turn!.id).toBeGreaterThan(turn.id);
+    expect(room().turn!.playerId).toBe(toAct());
+    expect(room().turn!.endsAt).toBe(now() + 30_000);
+  });
+
+  test("foldTimedOut does nothing for a turn that already ended, or while paused", () => {
+    const { store, code, room, toAct } = setup(["Ada", "Bob", "Cy"]);
+    const old = room().turn!.id;
+    store.act(code, toAct(), { type: "call" });
+    const before = room().hand;
+    expect(store.foldTimedOut(code, old)).toBeNull();
+    expect(room().hand).toBe(before);
+    store.pause(code);
+    expect(store.foldTimedOut(code, room().turn!.id)).toBeNull();
+    expect(room().hand).toBe(before);
+    expect(store.foldTimedOut("ZZZZ", 1)).toBeNull();
+  });
+
+  test("haltAfterError marks the night over with no turn, and changes no chips", () => {
+    const { store, code, room } = setup(["Ada", "Bob", "Cy"]);
+    const table = room().table;
+    store.haltAfterError(code);
+    expect(room().phase).toBe("over");
+    expect(room().turn).toBeNull();
+    expect(room().table).toBe(table);
+    expect(reasonOf(() => store.act(code, "x", { type: "fold" }))).toBe("GAME_OVER");
+    expect(() => store.haltAfterError("ZZZZ")).not.toThrow();
+  });
+});

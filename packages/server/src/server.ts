@@ -21,6 +21,7 @@ import {
   type LobbySettings,
   type ServerMessage,
 } from "./protocol";
+import type { PlayOutcome } from "./play";
 import { parseClientMessage } from "./validate";
 import { handResultView, playerView, tableView } from "./views";
 
@@ -476,13 +477,61 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     const handle = clock.setTimeout(() => {
       if (turnTimers.get(roomCode)?.turnId === turnId) turnTimers.delete(roomCode);
       try {
-        const outcome = store.timeOut(roomCode, turnId);
-        if (outcome?.ok) broadcastHand(roomCode, outcome.live.result !== null);
+        playTimeOut(roomCode, turnId);
       } catch (e) {
         console.error("Unexpected error when a turn timed out:", e);
       }
     }, Math.max(0, turn.endsAt - clock.now()));
     turnTimers.set(roomCode, { turnId, handle });
+  }
+
+  /**
+   * Play a timed-out turn (invariant 17). A hand is never left without a running turn timer
+   * (CLB-82): if the timeout action throws or is rejected, the player is folded instead; if that
+   * fails too, the night ends as if the host had ended it, so everyone sees the standings.
+   */
+  function playTimeOut(roomCode: string, turnId: number): void {
+    let outcome: PlayOutcome | null;
+    try {
+      outcome = store.timeOut(roomCode, turnId);
+      if (outcome !== null && !outcome.ok) throw new Error(`The timeout action was rejected: ${outcome.reason}`);
+    } catch (e) {
+      console.error("Unexpected error when a turn timed out; folding the player instead:", e);
+      try {
+        outcome = store.foldTimedOut(roomCode, turnId);
+        if (outcome !== null && !outcome.ok) throw new Error(`The forced fold was rejected: ${outcome.reason}`);
+      } catch (foldError) {
+        console.error("Folding the timed-out player failed too; ending the night:", foldError);
+        return endNightAfterError(roomCode);
+      }
+    }
+    try {
+      if (outcome?.ok) broadcastHand(roomCode, outcome.live.result !== null);
+    } catch (e) {
+      console.error("Unexpected error sending the hand after a timeout:", e);
+      // The turn moved on even if sending failed: make sure the next turn has its timer.
+      syncTurnTimer(roomCode);
+    }
+  }
+
+  /**
+   * End the night as host-ended because a timed-out turn could not be played (CLB-82): the same
+   * path as the host's endNight. If even that throws, the room is still marked over so it never
+   * waits on a turn that can't end.
+   */
+  function endNightAfterError(roomCode: string): void {
+    cancelSeatTimers(roomCode);
+    clearNextHand(roomCode);
+    clearTurnTimer(roomCode);
+    let over: GameOver;
+    try {
+      over = store.endNight(roomCode);
+    } catch (e) {
+      console.error("Ending the night after a failed timeout failed too; stopping the room:", e);
+      store.haltAfterError(roomCode);
+      return broadcastLobby(roomCode);
+    }
+    broadcastGameOver(roomCode, over);
   }
 
   /**
