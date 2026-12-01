@@ -3,13 +3,15 @@
 // No sockets and no timers.
 import {
   applyAction,
+  blindLevel,
   createDeck,
   settleHand,
   settleShowdown,
   shuffle,
-  startingBlinds,
   startHand,
   type Action,
+  type BlindLevel,
+  type BlindSpeed,
   type Blinds,
   type HandResult,
   type HandState,
@@ -34,11 +36,19 @@ export type PlayOutcome =
   | { readonly ok: false; readonly reason: string };
 
 /**
- * The blinds for the next hand. For now always the first level from the starting stack (engine
- * startingBlinds). CLB-61 replaces this with the blind schedule.
+ * The blind level for the next hand (CLB-61): the engine's blindLevel for the time since the game
+ * started. `current` is the level the last hand was dealt at (null for the first hand); if the clock
+ * ever went backwards the level stays where it was, so blinds never go down (invariant 15).
+ * Called only when a hand is dealt, so a level that starts mid-hand applies from the next hand.
  */
-export function blindsForHand(startingStack: number): Blinds {
-  return startingBlinds(startingStack);
+export function blindsForHand(
+  startingStack: number,
+  speed: BlindSpeed,
+  elapsedMs: number,
+  current: BlindLevel | null,
+): BlindLevel {
+  const next = blindLevel(startingStack, speed, Math.max(0, elapsedMs));
+  return current !== null && current.level > next.level ? current : next;
 }
 
 /** Pay the hand out with the engine once the betting is over (showdown, or everyone else folded). */

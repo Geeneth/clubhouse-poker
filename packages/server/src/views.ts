@@ -67,6 +67,8 @@ export function tableView(room: Room, connected: ReadonlySet<string>): TableView
     pot: h.pot,
     currentBet: h.currentBet,
     blinds: { small: h.blinds.small, big: h.blinds.big },
+    blindLevel: room.blinds ? room.blinds.level : 1,
+    nextBlindLevelAt: room.blinds ? room.blinds.nextLevelAt : null,
     button: idAtSeat(live, h.button),
     smallBlind: idAtSeat(live, h.smallBlindSeat),
     bigBlind: idAtSeat(live, h.bigBlindSeat),

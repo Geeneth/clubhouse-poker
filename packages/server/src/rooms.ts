@@ -3,11 +3,14 @@
 // Game rules (player counts, valid stacks) stay in the engine; starting a game calls createTable.
 import { randomBytes, randomInt as cryptoRandomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import {
+  BLIND_SPEEDS as ENGINE_BLIND_SPEEDS,
   createTable,
   legalActions,
   MAX_STACK,
   nextHand as engineNextHand,
   type Action,
+  type BlindLevel,
+  type BlindSpeed as EngineBlindSpeed,
   type RandomInt as EngineRandomInt,
   type Table,
 } from "@clubhouse/engine";
@@ -28,8 +31,9 @@ export const MIN_STARTING_STACK = 100;
 export const MAX_STARTING_STACK = MAX_STACK;
 export const DEFAULT_STARTING_STACK = 1000;
 
-export const BLIND_SPEEDS = ["slow", "normal", "fast"] as const;
-export type BlindSpeed = (typeof BLIND_SPEEDS)[number];
+/** The blind speeds come from the engine, which owns the blind schedule. */
+export const BLIND_SPEEDS = ENGINE_BLIND_SPEEDS;
+export type BlindSpeed = EngineBlindSpeed;
 export const DEFAULT_BLIND_SPEED: BlindSpeed = "normal";
 
 export const MIN_TURN_TIMER_SECONDS = 10;
@@ -101,6 +105,19 @@ export interface TurnClock {
   readonly endsAt: number;
 }
 
+/** The blind level the current hand was dealt at (CLB-61). */
+export interface BlindClock {
+  /** 1 for the first level, then counting up. */
+  readonly level: number;
+  readonly small: number;
+  readonly big: number;
+  /**
+   * When the next level starts, in epoch milliseconds (from the store's clock), or null once blinds
+   * have reached the cap. A level that starts during a hand applies from the next hand.
+   */
+  readonly nextLevelAt: number | null;
+}
+
 export interface Room {
   readonly code: string;
   /** The host's secret, for the table screen to reconnect. Never send it to anyone but the host. */
@@ -120,6 +137,10 @@ export interface Room {
   readonly gameOver: GameOver | null;
   /** The current turn's clock, or null when nobody can act (between hands, or once the night is over). */
   readonly turn: TurnClock | null;
+  /** When the game started, in epoch milliseconds (from the store's clock); null in the lobby. The blind clock runs from here. */
+  readonly startedAt: number | null;
+  /** The blind level of the current (or last) hand; null in the lobby. */
+  readonly blinds: BlindClock | null;
 }
 
 export type RoomErrorReason =
@@ -210,6 +231,9 @@ interface MutableRoom {
   turn: TurnClock | null;
   /** Id of the last turn started in this room. */
   lastTurnId: number;
+  startedAt: number | null;
+  /** The engine's blind level the current hand was dealt at. */
+  blindLevel: BlindLevel | null;
 }
 
 /**
@@ -275,6 +299,8 @@ export class RoomStore {
           busts: [],
           turn: null,
           lastTurnId: 0,
+          startedAt: null,
+          blindLevel: null,
         });
         return code;
       }
@@ -296,6 +322,8 @@ export class RoomStore {
       hand: room.hand,
       gameOver: room.gameOver,
       turn: room.turn,
+      startedAt: room.startedAt,
+      blinds: this.blindClock(room),
     };
   }
 
@@ -386,9 +414,13 @@ export class RoomStore {
     if (room.phase === "over") throw new RoomError("GAME_OVER", "This night is over.");
     if (room.phase !== "lobby") throw new RoomError("GAME_STARTED", "This game has already started.");
     const table = createTable(room.players.map((p) => ({ id: p.id, stack: room.settings.startingStack })));
-    const hand = dealHand(table, blindsForHand(room.settings.startingStack), this.shuffleRandomInt, 1);
+    const startedAt = this.now();
+    const level = blindsForHand(room.settings.startingStack, room.settings.blindSpeed, 0, null);
+    const hand = dealHand(table, { small: level.small, big: level.big }, this.shuffleRandomInt, 1);
     room.table = table;
     room.hand = hand;
+    room.startedAt = startedAt;
+    room.blindLevel = level;
     room.phase = "playing";
     this.startTurn(room);
     return table;
@@ -469,7 +501,15 @@ export class RoomStore {
     const number = room.hand.number;
     const outcome = this.settle(room);
     if (outcome.gameOver) return outcome;
-    room.hand = dealHand(room.table!, blindsForHand(room.settings.startingStack), this.shuffleRandomInt, number + 1);
+    // The blind level is read only here, as each hand is dealt: a level that starts mid-hand waits for the next hand.
+    const level = blindsForHand(
+      room.settings.startingStack,
+      room.settings.blindSpeed,
+      this.now() - room.startedAt!,
+      room.blindLevel,
+    );
+    room.hand = dealHand(room.table!, { small: level.small, big: level.big }, this.shuffleRandomInt, number + 1);
+    room.blindLevel = level;
     this.startTurn(room);
     return outcome;
   }
@@ -543,6 +583,17 @@ export class RoomStore {
       id: room.lastTurnId,
       playerId: player.id,
       endsAt: this.now() + room.settings.turnTimerSeconds * 1000,
+    };
+  }
+
+  private blindClock(room: MutableRoom): BlindClock | null {
+    const l = room.blindLevel;
+    if (l === null || room.startedAt === null) return null;
+    return {
+      level: l.level,
+      small: l.small,
+      big: l.big,
+      nextLevelAt: l.nextLevelAtMs === null ? null : room.startedAt + l.nextLevelAtMs,
     };
   }
 
