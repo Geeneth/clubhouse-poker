@@ -318,3 +318,104 @@ describe("failed joins are limited per IP (CLB-73)", () => {
     for (const r of rooms) expect(r.host.all("lobby").every((m) => m.lobby.players.length === 0)).toBe(true);
   });
 });
+
+describe("failed reconnects share the join limit (CLB-83)", () => {
+  /** Send one reconnect with a wrong token and wait for its answer. */
+  async function failReconnect(c: Client, roomCode: string, i: number): Promise<Msg<"error">> {
+    const before = c.errors().length;
+    c.send({ type: "reconnect", roomCode, token: `wrong-token-${i}` });
+    await c.until((x) => x.errors().length > before || x.closed);
+    return c.errors().at(-1)!;
+  }
+
+  /** A player who joined a room, with their real token. */
+  async function joinAs(code: string, nickname: string, ip = B): Promise<{ phone: Client; token: string }> {
+    const phone = await connect(ip);
+    phone.send({ type: "joinRoom", roomCode: code, nickname });
+    await phone.until((x) => x.all("joined").length === 1);
+    return { phone, token: phone.all("joined")[0]!.token };
+  }
+
+  test("10 wrong tokens are answered; then even the right token is refused and the connection closed", async () => {
+    await start();
+    const { code } = await createRoom();
+    const { token } = await joinAs(code, "Ada");
+    const c = await connect(A);
+    for (let i = 0; i < MAX_FAILED_JOINS; i++) {
+      expect((await failReconnect(c, code, i)).code).toBe("RECONNECT_FAILED");
+      expect(c.closed).toBe(false);
+    }
+    c.send({ type: "reconnect", roomCode: code, token });
+    await c.until((x) => x.closed);
+    expect(c.errors().at(-1)).toMatchObject({ code: "JOIN_RATE_LIMITED", requestType: "reconnect" });
+    expect(c.closeCode).toBe(JOIN_RATE_LIMITED_CLOSE_CODE);
+    expect(c.all("reconnected")).toEqual([]);
+  });
+
+  test("an unknown room and an expired token count too", async () => {
+    await start();
+    const { host, code } = await createRoom();
+    const { phone, token } = await joinAs(code, "Ada");
+    // The host removes Ada from the lobby, so her token no longer works.
+    const playerId = phone.all("joined")[0]!.playerId;
+    host.send({ type: "kickPlayer", playerId });
+    await phone.until((x) => x.closed);
+    const c = await connect(A);
+    for (let i = 0; i < MAX_FAILED_JOINS; i++) {
+      const err = i % 2 ? await failReconnect(c, missingCode([code], i), i) : undefined;
+      if (err) {
+        expect(err.code).toBe("RECONNECT_FAILED");
+        continue;
+      }
+      const before = c.errors().length;
+      c.send({ type: "reconnect", roomCode: code, token });
+      await c.until((x) => x.errors().length > before);
+      expect(c.errors().at(-1)?.code).toBe("RECONNECT_FAILED");
+    }
+    const late = await connect(A);
+    late.send({ type: "joinRoom", roomCode: code, nickname: "Friend" });
+    await late.until((x) => x.closed);
+    expect(late.errors().at(-1)?.code).toBe("JOIN_RATE_LIMITED");
+  });
+
+  test("wrong room codes and wrong tokens add up in the same sliding minute", async () => {
+    await start();
+    const { code } = await createRoom();
+    const { token } = await joinAs(code, "Ada");
+    const c = await connect(A);
+    for (let i = 0; i < 5; i++) await failJoin(c, i, [code]);
+    clock.advance(30_000);
+    for (let i = 0; i < 5; i++) expect((await failReconnect(c, code, i)).code).toBe("RECONNECT_FAILED");
+
+    // Ten misses in the last minute: blocked, for joins and reconnects alike.
+    const blocked = await connect(A);
+    blocked.send({ type: "reconnect", roomCode: code, token });
+    await blocked.until((x) => x.closed);
+    expect(blocked.errors().at(-1)?.code).toBe("JOIN_RATE_LIMITED");
+
+    // A minute after the first five, only the last five are left in the window: allowed again.
+    clock.advance(JOIN_FAILURE_WINDOW_MS - 30_000);
+    const back = await connect(A);
+    back.send({ type: "reconnect", roomCode: code, token });
+    await back.until((x) => x.all("reconnected").length === 1);
+    expect(back.closed).toBe(false);
+  });
+
+  test("a successful reconnect doesn't count, and another IP is unaffected", async () => {
+    await start();
+    const { code } = await createRoom();
+    const { token } = await joinAs(code, "Ada");
+    for (let i = 0; i < MAX_FAILED_JOINS + 5; i++) {
+      const c = await connect(B);
+      c.send({ type: "reconnect", roomCode: code, token });
+      await c.until((x) => x.all("reconnected").length === 1);
+      expect(c.errors()).toEqual([]);
+    }
+    const a = await connect(A);
+    for (let i = 0; i < MAX_FAILED_JOINS; i++) await failReconnect(a, code, i);
+    const b = await connect(B);
+    b.send({ type: "reconnect", roomCode: code, token });
+    await b.until((x) => x.all("reconnected").length === 1);
+    expect(b.closed).toBe(false);
+  });
+});

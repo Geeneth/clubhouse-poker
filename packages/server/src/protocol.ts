@@ -95,7 +95,8 @@ export interface ActMessage {
  * the secret token from `roomCreated` (host) or `joined` (player). On success the server replies
  * `reconnected`, then `lobby`, then the current view (`tableView` or `playerView`) if a hand has
  * been dealt, the `handResult` if that hand is over and `gameOver` if the night is over. A wrong
- * token or room code gets a `RECONNECT_FAILED` error that says nothing about the room.
+ * token or room code gets a `RECONNECT_FAILED` error that says nothing about the room, and counts
+ * as a failed join for this IP address (CLB-83); after too many, `JOIN_RATE_LIMITED` (as for joins).
  * If the token is already connected elsewhere, the newer connection takes over and the older one
  * gets `replaced` and is closed.
  */
@@ -437,15 +438,17 @@ export type ErrorCode =
   /** The kick was rejected: that id isn't a player in this room (the host's table screen is not a player). */
   | "PLAYER_NOT_FOUND"
   /**
-   * Too many failed joins (wrong room code, or a room that has started or ended) from this IP address
-   * in the last minute (CLB-73). The join wasn't tried, and the server closes the connection with
+   * Too many failed joins (wrong room code, or a room that has started or ended) or failed reconnects
+   * (wrong or expired token, or unknown room; CLB-83) from this IP address in the last minute (CLB-73).
+   * The join or reconnect wasn't tried, and the server closes the connection with
    * JOIN_RATE_LIMITED_CLOSE_CODE right after this error. Try again in a minute.
    */
   | "JOIN_RATE_LIMITED"
   /**
    * This IP address already has MAX_OPEN_ROOMS_PER_IP rooms open (CLB-74), so no new room was made.
-   * The connection stays open. A slot frees up when one of those rooms is deleted: an empty lobby
-   * 5 minutes after its last connection closes, any other room an hour after.
+   * The connection stays open. A slot frees up as soon as one of those rooms' night is over (CLB-83),
+   * or when one of them is deleted: an empty lobby 5 minutes after its last connection closes, any
+   * other room an hour after.
    */
   | "ROOM_LIMIT_REACHED"
   /** The host has paused the game (CLB-76): actions and rebuys wait until they resume it. */

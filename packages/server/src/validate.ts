@@ -5,8 +5,12 @@ import type { ClientMessage, ClientMessageType, ErrorCode, LobbySettings, Player
 
 /** Longest room code string accepted before trimming (codes are 4 letters; leave room for spaces). */
 export const MAX_ROOM_CODE_INPUT_LENGTH = 16;
-/** Longest nickname string accepted before trimming. The room store then limits it to 20 characters. */
-export const MAX_NICKNAME_INPUT_LENGTH = 100;
+/**
+ * Longest nickname string accepted before trimming, in UTF-16 units. The room store then limits it to
+ * 20 user-visible characters (CLB-83), and one emoji like a couple with skin tones takes up to 15 units,
+ * so this leaves room for 20 of those plus spaces.
+ */
+export const MAX_NICKNAME_INPUT_LENGTH = 400;
 /** Longest token string accepted. Tokens are 43 characters; anything much longer is not one. */
 export const MAX_TOKEN_INPUT_LENGTH = 128;
 /** Longest player id string accepted. Player ids are 36-character UUIDs. */

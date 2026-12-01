@@ -195,7 +195,18 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   /** The IP address each open room was created from, by room code. */
   const roomIp = new Map<string, string>();
 
-  const openRoomCount = (ip: string): number => roomsByIp.get(ip)?.size ?? 0;
+  /**
+   * How many of this IP's rooms count towards its limit: lobbies and games in progress. A room whose
+   * night is over no longer counts (CLB-83), even before it is deleted.
+   */
+  const openRoomCount = (ip: string): number => {
+    let count = 0;
+    for (const code of roomsByIp.get(ip) ?? []) {
+      const room = store.getRoom(code);
+      if (room !== undefined && room.phase !== "over") count++;
+    }
+    return count;
+  };
 
   const rememberRoom = (ip: string, roomCode: string): void => {
     let codes = roomsByIp.get(ip);
@@ -417,11 +428,21 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     }
   };
 
+  /** Refuse a join or reconnect from an IP with too many recent failures, and close the connection. */
+  const refuseRateLimited = (ws: WebSocket, conn: Connection, inReplyTo: "joinRoom" | "reconnect"): void => {
+    sendError(ws, "JOIN_RATE_LIMITED", "Too many wrong room codes. Wait a minute and try again.", inReplyTo);
+    conn.closing = true;
+    ws.close(JOIN_RATE_LIMITED_CLOSE_CODE, "Too many failed joins");
+  };
+
   /** Give the connection its seat back from its secret token, then send it everything its screen shows now. */
   const reconnect = (ws: WebSocket, conn: Connection, roomCode: string, token: string): void => {
+    // Failed reconnects share the wrong-room-code limit (CLB-83): a blocked IP is refused and closed.
+    if (joinLimiter.isBlocked(conn.ip)) return refuseRateLimited(ws, conn, "reconnect");
     const owner = store.tokenOwner(roomCode, token);
     const room = owner ? store.getRoom(roomCode) : undefined;
     if (!owner || !room) {
+      joinLimiter.recordFailure(conn.ip);
       // The same answer for an unknown room and a wrong token, so a guess learns nothing.
       return sendError(ws, "RECONNECT_FAILED", "Couldn't get back into that game. Check the code or join again.", "reconnect");
     }
@@ -591,12 +612,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
           return sendError(ws, "ALREADY_IN_ROOM", "This device is already in a room.", message.type);
         }
         // Too many failed joins from this IP lately: refuse without looking the room up, and close.
-        if (joinLimiter.isBlocked(conn.ip)) {
-          sendError(ws, "JOIN_RATE_LIMITED", "Too many wrong room codes. Wait a minute and try again.", message.type);
-          conn.closing = true;
-          ws.close(JOIN_RATE_LIMITED_CLOSE_CODE, "Too many failed joins");
-          return;
-        }
+        if (joinLimiter.isBlocked(conn.ip)) return refuseRateLimited(ws, conn, message.type);
         let joined;
         try {
           joined = store.joinRoom(message.roomCode, message.nickname);
