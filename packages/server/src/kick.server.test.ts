@@ -318,14 +318,15 @@ describe("kicks that are rejected and change nothing", () => {
     expect(store.getRoom(roomCode)!.players).toHaveLength(1);
   });
 
-  test("once the game has started, a kick gets GAME_STARTED and changes nothing (kicking in a game is CLB-78)", async () => {
+  // Kicking during a game is allowed since CLB-78 (see kick-game.server.test.ts); an unknown id is still rejected.
+  test("once the game has started, kicking an id that isn't a player gets PLAYER_NOT_FOUND and changes nothing", async () => {
     const { host, roomCode, phones } = await lobby(["Ada", "Bea"]);
     host.send({ type: "startGame" });
     await host.until((c) => c.last("tableView") !== undefined);
     const before = snapshot(roomCode);
-    host.send({ type: "kickPlayer", playerId: phones[1]!.playerId });
+    host.send({ type: "kickPlayer", playerId: "not-a-player" });
     await host.until((c) => lastError(c) !== undefined);
-    expect(lastError(host)).toMatchObject({ code: "GAME_STARTED", requestType: "kickPlayer" });
+    expect(lastError(host)).toMatchObject({ code: "PLAYER_NOT_FOUND", requestType: "kickPlayer" });
     await sleep(30);
     expect(snapshot(roomCode)).toEqual(before);
     expect(phones[1]!.client.closeCode).toBeNull();

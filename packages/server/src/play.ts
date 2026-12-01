@@ -4,6 +4,7 @@
 import {
   applyAction,
   blindLevel,
+  foldKickedPlayer,
   createDeck,
   settleHand,
   settleShowdown,
@@ -78,4 +79,14 @@ export function playAction(live: LiveHand, playerId: string, action: Action): Pl
   const r = applyAction(live.hand, playerId, action);
   if (!r.ok) return { ok: false, reason: r.reason };
   return { ok: true, live: finishIfOver(live.number, r.hand) };
+}
+
+/**
+ * The host kicked a player in this hand (CLB-78): the engine folds their hand, out of turn if need be,
+ * and the hand is paid out if that ended it. Returns the hand unchanged if they aren't in it, have
+ * already folded, or the hand is over.
+ */
+export function kickFromHand(live: LiveHand, playerId: string): LiveHand {
+  if (live.result !== null) return live;
+  return finishIfOver(live.number, foldKickedPlayer(live.hand, playerId));
 }

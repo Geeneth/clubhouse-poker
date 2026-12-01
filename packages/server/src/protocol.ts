@@ -120,12 +120,17 @@ export interface RebuyMessage {
 }
 
 /**
- * Host only (CLB-77): remove a player from the lobby before the game starts. `playerId` is the id from
- * the lobby list. The kicked player's phone gets `kicked` and is closed with KICKED_CLOSE_CODE; their
- * token stops working (reconnecting with it fails like any bad token). Everyone else gets the new
- * `lobby`. The kicked player may join again with the room code, as a new player with a new token.
+ * Host only: kick a player. `playerId` is the id from the lobby list or the table view. The kicked
+ * player's phone gets `kicked` and is closed with KICKED_CLOSE_CODE; their token stops working
+ * (reconnecting with it fails like any bad token). Everyone else gets the new `lobby`.
+ * In the lobby (CLB-77) they may join again with the room code, as a new player with a new token.
+ * During a game (CLB-78) their hand, if they are in one, is folded (chips they already bet stay in the
+ * pot) and the hand carries on; everyone gets fresh views. Their stack leaves the table with them when
+ * that hand is over, they are never dealt in again, and they are in the final standings marked `kicked`
+ * with the chips they left with. If that leaves one player with chips and nobody can rebuy, the night
+ * ends with the usual `gameOver`. Kicking works while paused too (no clock restarts).
  * A phone sending this gets `NOT_HOST`; an id that isn't a player in the room gets `PLAYER_NOT_FOUND`;
- * once the game has started it gets `GAME_STARTED` (kicking during a game comes later).
+ * after the night it gets `GAME_OVER`.
  */
 export interface KickPlayerMessage {
   readonly type: "kickPlayer";
@@ -213,13 +218,13 @@ export const REPLACED_CLOSE_CODE = 4001;
 export const JOIN_RATE_LIMITED_CLOSE_CODE = 4002;
 
 /**
- * WebSocket close code sent to a phone the host kicked from the lobby (CLB-77), right after `kicked`.
+ * WebSocket close code sent to a phone the host kicked (CLB-77, CLB-78), right after `kicked`.
  * Clients should not reconnect on this: their token no longer works. They can join again as a new player.
  */
 export const KICKED_CLOSE_CODE = 4003;
 
 /**
- * Sent to a phone the host kicked from the lobby (CLB-77). The server then closes the connection with
+ * Sent to a phone the host kicked (from the lobby, CLB-77, or a game, CLB-78). The server then closes the connection with
  * KICKED_CLOSE_CODE and ignores anything else it sends.
  */
 export interface KickedMessage {
@@ -489,8 +494,10 @@ export interface StandingView {
   readonly place: number;
   readonly playerId: string;
   readonly nickname: string;
-  /** Chips the player finished with (0 if they busted). */
+  /** Chips the player finished with (0 if they busted). For a kicked player, the chips they left with. */
   readonly chips: number;
+  /** True if the host kicked this player during the game (CLB-78). Kicked players come last. */
+  readonly kicked: boolean;
 }
 
 /**
@@ -502,7 +509,10 @@ export interface GameOverMessage {
   readonly reason: "winner" | "hostEnded";
   /** The player holding every chip when reason is "winner"; null when the host ended the night. */
   readonly winner: string | null;
-  /** Every player, winner first. Busted players are ranked by when they busted, the most recent first. */
+  /**
+   * Every player, winner first. Busted players are ranked by when they busted, the most recent first.
+   * Players the host kicked during the game (CLB-78) come after everyone else, marked `kicked`.
+   */
   readonly standings: readonly StandingView[];
 }
 

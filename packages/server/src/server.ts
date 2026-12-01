@@ -333,7 +333,13 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     type: "gameOver",
     reason: over.reason,
     winner: over.winner,
-    standings: over.standings.map((s) => ({ place: s.place, playerId: s.playerId, nickname: s.nickname, chips: s.chips })),
+    standings: over.standings.map((s) => ({
+      place: s.place,
+      playerId: s.playerId,
+      nickname: s.nickname,
+      chips: s.chips,
+      kicked: s.kicked,
+    })),
   });
 
   const broadcastGameOver = (roomCode: string, over: GameOver): void => {
@@ -353,7 +359,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   };
 
   /**
-   * The host kicked this player (CLB-77): if their phone is connected, tell it, stop listening to it
+   * The host kicked this player (CLB-77, CLB-78): if their phone is connected, tell it, stop listening to it
    * (anything it still sends is ignored) and close it. Their token is already gone from the store.
    */
   const disconnectKicked = (token: string): void => {
@@ -364,7 +370,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     if (conn) conn.closing = true;
     connections.delete(ws);
     send(ws, { type: "kicked" });
-    ws.close(KICKED_CLOSE_CODE, "Removed from the lobby by the host");
+    ws.close(KICKED_CLOSE_CODE, "Removed by the host");
   };
 
   /**
@@ -485,6 +491,11 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
    */
   function scheduleNextHand(roomCode: string, delayMs: number = nextHandDelayMs): void {
     clearNextHand(roomCode);
+    // A hand that ends while paused (a kick can end one, CLB-78) waits for the resume to count down.
+    if (store.getRoom(roomCode)?.pausedAt != null) {
+      pausedNextHand.set(roomCode, delayMs);
+      return;
+    }
     const handle = clock.setTimeout(() => {
       nextHandTimers.delete(roomCode);
       try {
@@ -609,10 +620,24 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         if (conn.role !== "host" || conn.roomCode === null) {
           return sendError(ws, "NOT_HOST", "Only the host can kick a player.", message.type);
         }
-        const removed = store.removePlayer(conn.roomCode, message.playerId);
-        cancelSeatTimer(removed.token);
-        disconnectKicked(removed.token);
-        return broadcastLobby(conn.roomCode);
+        if (store.getRoom(conn.roomCode)?.phase !== "playing") {
+          const removed = store.removePlayer(conn.roomCode, message.playerId);
+          cancelSeatTimer(removed.token);
+          disconnectKicked(removed.token);
+          return broadcastLobby(conn.roomCode);
+        }
+        // During a game (CLB-78): the engine folds their hand and the hand carries on without them.
+        // Their connection is closed first, so they never get another view with anyone's cards.
+        const outcome = store.kickPlayer(conn.roomCode, message.playerId);
+        disconnectKicked(outcome.player.token);
+        broadcastLobby(conn.roomCode);
+        if (outcome.gameOver) {
+          clearNextHand(conn.roomCode);
+          return broadcastGameOver(conn.roomCode, outcome.gameOver);
+        }
+        // Sends the result if folding their hand ended it, then the next hand follows as usual; if the
+        // turn moved on, the turn timer is set for the next player.
+        return broadcastHand(conn.roomCode, outcome.handEnded);
       }
       case "pause": {
         // Only the table screen that created the room (or reconnected with its host token) can pause (invariant 28).

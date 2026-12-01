@@ -10,6 +10,7 @@ import {
   nextHand as engineNextHand,
   nightStatus,
   rebuy as engineRebuy,
+  removePlayers as engineRemovePlayers,
   rebuyablePlayers,
   type Action,
   type BlindLevel,
@@ -18,7 +19,7 @@ import {
   type Table,
 } from "@clubhouse/engine";
 import { checkNickname, nicknameKey } from "./nickname";
-import { blindsForHand, dealHand, playAction, type LiveHand, type PlayOutcome } from "./play";
+import { blindsForHand, dealHand, kickFromHand, playAction, type LiveHand, type PlayOutcome } from "./play";
 
 /** Room codes use only these letters: no O, I or L, which are easily confused with 0, 1 and each other. */
 export const ROOM_CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -75,8 +76,31 @@ export interface Standing {
   readonly place: number;
   readonly playerId: string;
   readonly nickname: string;
-  /** Chips the player finished with (0 if they busted). */
+  /** Chips the player finished with (0 if they busted). For a kicked player, the chips they left with. */
   readonly chips: number;
+  /** True if the host kicked this player during the game (CLB-78). Kicked players are listed last. */
+  readonly kicked: boolean;
+}
+
+/**
+ * A player the host kicked during the game (CLB-78). Their token no longer works and they are not in
+ * `players` any more; their stack left the table with them (invariant 2 as amended).
+ */
+export interface KickedPlayer {
+  readonly id: string;
+  readonly nickname: string;
+  /** The stack they left with: their chips behind when kicked (chips already bet stay in the pot). */
+  readonly chips: number;
+}
+
+/** What kicking a player did (CLB-78). */
+export interface KickOutcome {
+  /** The kicked player, with their token, so the caller can find and close their connection. */
+  readonly player: RoomPlayer;
+  /** True if folding their hand ended the hand (it is paid out; the next hand follows as usual). */
+  readonly handEnded: boolean;
+  /** Set if the kick ended the night (only when it happens between hands, while waiting for a rebuy). */
+  readonly gameOver: GameOver | null;
 }
 
 /** How the night ended: one player won every chip, or the host ended it. */
@@ -180,6 +204,13 @@ export interface Room {
   readonly pausedAt: number | null;
   /** The time that was left on the turn and blind clocks when the game was paused; null while it runs. */
   readonly pausedClocks: PausedClocks | null;
+  /** Players the host kicked during the game (CLB-78), in the order they were kicked. */
+  readonly kicked: readonly KickedPlayer[];
+  /**
+   * Total chips that have left the table with kicked players, counted once their seat is removed (when
+   * the hand they were kicked in is over). Chips on the table = starting stacks + rebuys − this (invariant 2).
+   */
+  readonly kickedChips: number;
 }
 
 /** The time left on the clocks at the moment the game was paused (CLB-76). */
@@ -295,20 +326,34 @@ interface MutableRoom {
   waitingForRebuy: boolean;
   /** When the host paused the game (CLB-76), or null while it runs. */
   pausedAt: number | null;
+  /** Players kicked during the game (CLB-78), in kick order. */
+  kicked: KickedPlayer[];
+  /** Ids of kicked players still seated at `table`: their seat is removed when the current hand is settled. */
+  pendingKicks: string[];
+  /** Chips that have left the table with kicked players whose seat has been removed. */
+  kickedChips: number;
 }
 
 /**
  * The final standings: most chips first. Players with the same chips (busted players, with 0) are
  * ranked by when they busted, the most recent bust first; players who busted in the same hand by the
- * chips they started it with, more first; anyone still level by seat order.
+ * chips they started it with, more first; anyone still level by seat order. Players kicked during the
+ * game (CLB-78) come after everyone else, marked as kicked, most chips first, then the most recently
+ * kicked first; they are left out of `table` even if their seat is still in it.
  */
-export function finalStandings(room: Pick<Room, "players">, table: Table, busts: readonly Bust[]): Standing[] {
+export function finalStandings(
+  room: Pick<Room, "players">,
+  table: Table,
+  busts: readonly Bust[],
+  kicked: readonly KickedPlayer[] = [],
+): Standing[] {
+  const kickedIds = new Set(kicked.map((k) => k.id));
   const bustRank = (id: string): number => {
     const i = busts.findIndex((b) => b.id === id);
     return i === -1 ? Number.POSITIVE_INFINITY : i;
   };
   const bustOf = (id: string): Bust | undefined => busts.find((b) => b.id === id);
-  const seated = table.seats.flatMap((s, seat) => (s ? [{ id: s.id, chips: s.stack, seat }] : []));
+  const seated = table.seats.flatMap((s, seat) => (s && !kickedIds.has(s.id) ? [{ id: s.id, chips: s.stack, seat }] : []));
   seated.sort((a, b) => {
     if (a.chips !== b.chips) return b.chips - a.chips;
     const ba = bustOf(a.id);
@@ -320,12 +365,18 @@ export function finalStandings(room: Pick<Room, "players">, table: Table, busts:
     }
     return a.seat - b.seat;
   });
-  return seated.map((p, i) => ({
+  const standing: Standing[] = seated.map((p, i) => ({
     place: i + 1,
     playerId: p.id,
     nickname: room.players.find((x) => x.id === p.id)?.nickname ?? "",
     chips: p.chips,
+    kicked: false,
   }));
+  const gone = kicked.map((k, order) => ({ k, order })).sort((a, b) => b.k.chips - a.k.chips || b.order - a.order);
+  for (const { k } of gone) {
+    standing.push({ place: standing.length + 1, playerId: k.id, nickname: k.nickname, chips: k.chips, kicked: true });
+  }
+  return standing;
 }
 
 export class RoomStore {
@@ -366,6 +417,9 @@ export class RoomStore {
           pendingRebuys: [],
           waitingForRebuy: false,
           pausedAt: null,
+          kicked: [],
+          pendingKicks: [],
+          kickedChips: 0,
         });
         return code;
       }
@@ -403,6 +457,8 @@ export class RoomStore {
       waitingForRebuy: room.waitingForRebuy,
       pausedAt: room.pausedAt,
       pausedClocks: room.pausedAt === null ? null : this.clocksLeft(room, room.pausedAt),
+      kicked: room.kicked.map((k) => ({ ...k })),
+      kickedChips: room.kickedChips,
     };
   }
 
@@ -448,6 +504,68 @@ export class RoomStore {
     if (i === -1) throw new RoomError("PLAYER_NOT_FOUND", "That player isn't in this room.");
     const [removed] = room.players.splice(i, 1);
     return { ...removed! };
+  }
+
+  /**
+   * The host kicks a player during the game (CLB-78). They leave `players` at once, so their token stops
+   * working and they get no more views. If they are in the hand being played, the engine folds it
+   * (out of turn if need be): their chips already bet stay in the pot and the hand carries on; if it
+   * was their turn, the next player's turn starts. Their seat and stack leave the table when the hand
+   * is settled, so they are never dealt in again, and the night then ends through the usual game-over
+   * decision if that leaves one player with chips and nobody can rebuy. Between hands, while the night
+   * waits for a rebuy, their seat is removed straight away and that decision is made now.
+   * Works while paused too: no clock starts, and a new turn gets the full time once resumed.
+   * Throws PLAYER_NOT_FOUND for an id that isn't a player in the room, NO_GAME in the lobby (use
+   * removePlayer) and GAME_OVER once the night is over; nothing changes when it throws. Checking that
+   * the caller is the host is the connection layer's job.
+   */
+  kickPlayer(code: unknown, playerId: unknown): KickOutcome {
+    const room = this.requireRoom(code);
+    if (room.phase === "over") throw new RoomError("GAME_OVER", "This night is over.");
+    if (room.phase !== "playing" || room.hand === null || room.table === null) {
+      throw new RoomError("NO_GAME", "The game hasn't started yet.");
+    }
+    const i = typeof playerId === "string" ? room.players.findIndex((p) => p.id === playerId) : -1;
+    if (i === -1) throw new RoomError("PLAYER_NOT_FOUND", "That player isn't in this room.");
+    const player = room.players[i]!;
+    const live = room.hand;
+    const inHand = live.hand.players.find((p) => p.id === player.id);
+    let handEnded = false;
+    let turnMoved = false;
+    if (live.result === null && inHand && inHand.status !== "folded") {
+      // The engine folds their hand, and it is paid out if that ended it.
+      const next = kickFromHand(live, player.id);
+      const before = live.hand;
+      const after = next.hand;
+      room.hand = next;
+      handEnded = next.result !== null;
+      // Someone else keeps their turn (and the time left on it) unless the action moved on.
+      turnMoved = after.toAct !== before.toAct || after.street !== before.street || after.stage !== before.stage;
+    }
+    // The stack they leave with: their chips behind now. Once the hand is over, that includes what it
+    // paid them; if the night is waiting for a rebuy, the finished hand is already on the table.
+    const seatStack = room.table.seats.find((s) => s !== null && s.id === player.id)?.stack ?? 0;
+    const chips = room.waitingForRebuy
+      ? seatStack
+      : (room.hand.hand.players.find((p) => p.id === player.id)?.stack ?? seatStack);
+    room.players.splice(i, 1);
+    room.kicked.push({ id: player.id, nickname: player.nickname, chips });
+    room.pendingRebuys = room.pendingRebuys.filter((id) => id !== player.id);
+    room.busts = room.busts.filter((b) => b.id !== player.id);
+    let gameOver: GameOver | null = null;
+    if (room.waitingForRebuy) {
+      // The finished hand is already applied to the table: they leave it now.
+      const status = this.removeKicked(room, [player.id]);
+      if (status === "over") gameOver = room.gameOver;
+      else if (status === "playing") {
+        room.waitingForRebuy = false;
+        this.dealNext(room);
+      }
+    } else {
+      room.pendingKicks.push(player.id);
+      if (turnMoved) this.startTurn(room);
+    }
+    return { player: { ...player }, handEnded, gameOver };
   }
 
   /**
@@ -716,6 +834,11 @@ export class RoomStore {
     room.table = next.table;
     const pending = room.pendingRebuys;
     room.pendingRebuys = [];
+    // Players kicked during this hand leave the table now, with their stacks (CLB-78).
+    if (room.pendingKicks.length > 0) {
+      const kickStatus = this.removeKicked(room, room.pendingKicks);
+      if (kickStatus === "over") return { knockedOut: next.knockedOut, gameOver: room.gameOver, waitingForRebuy: false };
+    }
     if (withRebuys) for (const id of pending) this.applyRebuy(room, id);
     const status = nightStatus(room.table, room.rebuys);
     if (status.kind === "over") {
@@ -724,6 +847,34 @@ export class RoomStore {
     }
     room.waitingForRebuy = status.kind === "waitingForRebuy";
     return { knockedOut: next.knockedOut, gameOver: null, waitingForRebuy: room.waitingForRebuy };
+  }
+
+  /**
+   * Kicked players leave the settled table with their stacks (the engine's removePlayers), and the
+   * chips they took are counted. If that leaves nobody to play on, the night ends here: with a winner if
+   * one player holds every chip and nobody can rebuy (as any game over), with no winner ("hostEnded") if
+   * nobody left has chips. Returns "over" if the night ended, otherwise the engine's status kind.
+   */
+  private removeKicked(room: MutableRoom, ids: readonly string[]): "over" | "playing" | "waitingForRebuy" {
+    const r = engineRemovePlayers(room.table!, ids, room.rebuys);
+    room.pendingKicks = room.pendingKicks.filter((id) => !ids.includes(id));
+    room.table = r.table;
+    room.kickedChips += r.chipsLeft;
+    // The engine's count is the one that left the table; it matches what was recorded at the kick.
+    room.kicked = room.kicked.map((k) => {
+      const l = r.left.find((x) => x.id === k.id);
+      return l ? { ...k, chips: l.chips } : k;
+    });
+    if (r.status.kind === "over") {
+      this.finish(room, { reason: "winner", winner: r.status.winner });
+      return "over";
+    }
+    if (r.status.kind === "ended") {
+      this.finish(room, { reason: "hostEnded", winner: null });
+      return "over";
+    }
+    room.waitingForRebuy = r.status.kind === "waitingForRebuy";
+    return r.status.kind;
   }
 
   /** Apply one rebuy to the settled table with the engine: the player's stack becomes the starting stack. */
@@ -759,15 +910,18 @@ export class RoomStore {
     if (room.phase !== "playing" || room.table === null || room.hand === null) return { busted: [], rebuyable: [] };
     const table =
       room.hand.result !== null && !room.waitingForRebuy ? engineNextHand(room.table, room.hand.hand).table : room.table;
-    const busted = table.seats.flatMap((s) => (s && s.stack === 0 ? [s.id] : []));
-    return { busted, rebuyable: rebuyablePlayers(table, [...room.rebuys, ...room.pendingRebuys]) };
+    // Kicked players still seated until the hand is settled are gone: never busted, never rebuyable.
+    const gone = new Set(room.pendingKicks);
+    const busted = table.seats.flatMap((s) => (s && s.stack === 0 && !gone.has(s.id) ? [s.id] : []));
+    const rebuyable = rebuyablePlayers(table, [...room.rebuys, ...room.pendingRebuys]).filter((id) => !gone.has(id));
+    return { busted, rebuyable };
   }
 
   private finish(room: MutableRoom, how: Pick<GameOver, "reason" | "winner">, table: Table = room.table!): void {
     room.phase = "over";
     room.turn = null;
     room.pausedAt = null;
-    room.gameOver = { ...how, standings: finalStandings(room, table, room.busts) };
+    room.gameOver = { ...how, standings: finalStandings(room, table, room.busts, room.kicked) };
   }
 
   /**
@@ -787,7 +941,9 @@ export class RoomStore {
     room.turn = {
       id: room.lastTurnId,
       playerId: player.id,
-      endsAt: this.now() + room.settings.turnTimerSeconds * 1000,
+      // A turn that starts while paused (a kick can move the action on, CLB-78) gets its full time
+      // from the moment of the pause, so after resuming it has exactly the full time.
+      endsAt: (room.pausedAt ?? this.now()) + room.settings.turnTimerSeconds * 1000,
     };
   }
 
