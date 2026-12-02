@@ -690,14 +690,36 @@ export class RoomStore {
    * happens and null is returned. The caller decides when time is up; this does not read the clock.
    */
   timeOut(code: unknown, turnId: number): PlayOutcome | null {
-    const room = typeof code === "string" ? this.rooms.get(normalizeRoomCode(code)) : undefined;
-    if (!room || room.phase !== "playing" || room.hand === null || room.turn?.id !== turnId) return null;
-    // A paused game's turn never times out (CLB-76); resuming gives the player the time they had left.
-    if (room.pausedAt !== null) return null;
-    const action: Action = legalActions(room.hand.hand).some((a) => a.type === "check")
+    const room = this.timedOutRoom(code, turnId);
+    if (!room) return null;
+    const action: Action = legalActions(room.hand!.hand).some((a) => a.type === "check")
       ? { type: "check" }
       : { type: "fold" };
-    return this.act(room.code, room.turn.playerId, action, turnId);
+    return this.act(room.code, room.turn!.playerId, action, turnId);
+  }
+
+  /**
+   * The fallback when playing a timed-out turn failed (CLB-82): fold the player whose turn `turnId`
+   * is, through the engine like any other action. Returns null, changing nothing, in the same cases
+   * as timeOut (the turn already ended, the night is over, or the game is paused).
+   */
+  foldTimedOut(code: unknown, turnId: number): PlayOutcome | null {
+    const room = this.timedOutRoom(code, turnId);
+    if (!room) return null;
+    return this.act(room.code, room.turn!.playerId, { type: "fold" }, turnId);
+  }
+
+  /**
+   * The last resort when a timed-out turn could not be played and the night could not be ended
+   * either (CLB-82): mark the night over so nothing waits on a turn that can never end. Changes no
+   * chips; there are no final standings.
+   */
+  haltAfterError(code: unknown): void {
+    const room = typeof code === "string" ? this.rooms.get(normalizeRoomCode(code)) : undefined;
+    if (!room) return;
+    room.phase = "over";
+    room.turn = null;
+    room.pausedAt = null;
   }
 
   /**
@@ -961,6 +983,15 @@ export class RoomStore {
       // from the moment of the pause, so after resuming it has exactly the full time.
       endsAt: (room.pausedAt ?? this.now()) + room.settings.turnTimerSeconds * 1000,
     };
+  }
+
+  /** The room whose turn `turnId` is still running and may time out, or undefined. */
+  private timedOutRoom(code: unknown, turnId: number): MutableRoom | undefined {
+    const room = typeof code === "string" ? this.rooms.get(normalizeRoomCode(code)) : undefined;
+    if (!room || room.phase !== "playing" || room.hand === null || room.turn?.id !== turnId) return undefined;
+    // A paused game's turn never times out (CLB-76); resuming gives the player the time they had left.
+    if (room.pausedAt !== null) return undefined;
+    return room;
   }
 
   /** Rejects with PAUSED while the host has the game paused (CLB-76). */
