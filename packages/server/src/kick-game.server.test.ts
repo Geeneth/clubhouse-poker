@@ -355,7 +355,8 @@ describe("kicking a player during a game (CLB-78)", () => {
   test("the host ending the night after a kick lists the kicked player last, marked as kicked", async () => {
     const g = await started(["Ada", "Bob", "Cy"]);
     const kicked = g.phones.find((p) => p.playerId !== tableOf(g.host).toAct)!;
-    const behind = tableOf(g.host).players.find((p) => p.id === kicked.playerId)!.stack;
+    // The hand is called off, so the blind they posted comes back to them too (CLB-81).
+    const behind = 1000;
     await kick(g, kicked.playerId);
     g.host.send({ type: "endNight" });
     await g.host.until((cl) => cl.last("gameOver") !== undefined);
@@ -363,6 +364,24 @@ describe("kicking a player during a game (CLB-78)", () => {
     expect(s).toHaveLength(3);
     expect(s[2]).toMatchObject({ place: 3, playerId: kicked.playerId, chips: behind, kicked: true });
     expect(s.slice(0, 2).every((x) => !x.kicked)).toBe(true);
+  });
+
+  test("CLB-81: kicked after raising to 200, then the host ends the night: they leave with 1,000 and the standings total 4,000", async () => {
+    const g = await started(["Ada", "Bob", "Cy", "Dee"]);
+    const first = toActPhone(g);
+    await play(g, first, { type: "raise", amount: 200 });
+    await kick(g, first.playerId);
+    g.host.send({ type: "endNight" });
+    await g.host.until((cl) => cl.last("gameOver") !== undefined);
+    const over = g.host.last("gameOver")!;
+    expect(over).toMatchObject({ reason: "hostEnded", winner: null });
+    expect(over.standings.at(-1)).toMatchObject({ playerId: first.playerId, chips: 1000, kicked: true });
+    expect(over.standings.reduce((t, x) => t + x.chips, 0)).toBe(4000);
+    const room = g.store.getRoom(g.roomCode)!;
+    expect(room.kickedChips).toBe(1000);
+    // Invariant 2: the seated players hold starting stacks + rebuys − chips that left with kicked players.
+    const seated = over.standings.filter((x) => !x.kicked).reduce((t, x) => t + x.chips, 0);
+    expect(seated).toBe(4 * 1000 + room.rebuys.length * 1000 - room.kickedChips);
   });
 
   test("a kicked player can't be kicked twice: PLAYER_NOT_FOUND", async () => {

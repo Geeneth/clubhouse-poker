@@ -795,7 +795,8 @@ export class RoomStore {
   /**
    * The host ends the night: the room is over and no more hands start. Standings use the chips
    * everyone has: after a finished hand, its payouts count; a hand still being played is called off
-   * and everyone keeps the chips they started it with. In the lobby, everyone is ranked at the
+   * and everyone keeps the chips they started it with, players kicked during it included (they leave
+   * with that stack, and it counts as chips that left with them). In the lobby, everyone is ranked at the
    * starting stack in join order. Checking that the caller is the host is the connection layer's job.
    */
   endNight(code: unknown): GameOver {
@@ -813,6 +814,10 @@ export class RoomStore {
       // Rebuys still waiting are dropped: the night ends before they would be dealt in.
       const outcome = this.settle(room, false);
       if (outcome.gameOver) return outcome.gameOver;
+    } else if (room.hand.result === null && room.pendingKicks.length > 0) {
+      // The hand is called off, so every bet goes back, kicked players' included (CLB-81): players
+      // kicked during it leave the table from the start of the hand, with the stack they started it with.
+      this.takeOffTable(room, room.pendingKicks);
     }
     this.finish(room, { reason: "hostEnded", winner: null });
     return room.gameOver!;
@@ -856,15 +861,7 @@ export class RoomStore {
    * nobody left has chips. Returns "over" if the night ended, otherwise the engine's status kind.
    */
   private removeKicked(room: MutableRoom, ids: readonly string[]): "over" | "playing" | "waitingForRebuy" {
-    const r = engineRemovePlayers(room.table!, ids, room.rebuys);
-    room.pendingKicks = room.pendingKicks.filter((id) => !ids.includes(id));
-    room.table = r.table;
-    room.kickedChips += r.chipsLeft;
-    // The engine's count is the one that left the table; it matches what was recorded at the kick.
-    room.kicked = room.kicked.map((k) => {
-      const l = r.left.find((x) => x.id === k.id);
-      return l ? { ...k, chips: l.chips } : k;
-    });
+    const r = this.takeOffTable(room, ids);
     if (r.status.kind === "over") {
       this.finish(room, { reason: "winner", winner: r.status.winner });
       return "over";
@@ -875,6 +872,25 @@ export class RoomStore {
     }
     room.waitingForRebuy = r.status.kind === "waitingForRebuy";
     return r.status.kind;
+  }
+
+  /**
+   * Kicked players leave `room.table` with their stacks there (the engine's removePlayers): the chips
+   * they took are counted and their recorded chips set to the engine's count. Does not end the night;
+   * returns the engine's result so the caller can.
+   */
+  private takeOffTable(room: MutableRoom, ids: readonly string[]): ReturnType<typeof engineRemovePlayers> {
+    const r = engineRemovePlayers(room.table!, ids, room.rebuys);
+    room.pendingKicks = room.pendingKicks.filter((id) => !ids.includes(id));
+    room.table = r.table;
+    room.kickedChips += r.chipsLeft;
+    // The engine's count is the one that left the table. After a settled hand it matches what was
+    // recorded at the kick; for a called-off hand it is their stack from the start of the hand.
+    room.kicked = room.kicked.map((k) => {
+      const l = r.left.find((x) => x.id === k.id);
+      return l ? { ...k, chips: l.chips } : k;
+    });
+    return r;
   }
 
   /** Apply one rebuy to the settled table with the engine: the player's stack becomes the starting stack. */

@@ -143,3 +143,125 @@ describe("kicking during a game (room store)", () => {
     }
   });
 });
+
+describe("the host ends the night mid-hand after a kick (CLB-81)", () => {
+  /** Total chips in the standings, and the seated players' part of it. */
+  const sums = (store: RoomStore, code: string) => {
+    const s = store.getRoom(code)!.gameOver!.standings;
+    const seated = s.filter((x) => !x.kicked).reduce((t, x) => t + x.chips, 0);
+    const kicked = s.filter((x) => x.kicked).reduce((t, x) => t + x.chips, 0);
+    return { seated, kicked, total: seated + kicked };
+  };
+  const actor = (store: RoomStore, code: string) => {
+    const h = store.getRoom(code)!.hand!.hand;
+    return h.players.find((p) => p.seat === h.toAct)!.id;
+  };
+
+  test("the playtest repro: a kicked raiser gets their bet back, and the standings total 4,000", () => {
+    const { store, code } = game(["Ada", "Bob", "Cy", "Dee"]);
+    store.startGame(code);
+    const first = actor(store, code);
+    expect(store.act(code, first, { type: "raise", amount: 200 }).ok).toBe(true);
+    store.kickPlayer(code, first);
+    expect(store.getRoom(code)!.kicked).toEqual([expect.objectContaining({ id: first, chips: 800 })]);
+    const over = store.endNight(code);
+    expect(over).toMatchObject({ reason: "hostEnded", winner: null });
+    expect(over.standings.find((x) => x.playerId === first)).toMatchObject({ chips: 1000, kicked: true, place: 4 });
+    expect(over.standings.filter((x) => !x.kicked).map((x) => x.chips)).toEqual([1000, 1000, 1000]);
+    expect(sums(store, code)).toEqual({ seated: 3000, kicked: 1000, total: 4000 });
+    const room = store.getRoom(code)!;
+    expect(room.kickedChips).toBe(1000);
+    expect(room.kicked).toEqual([expect.objectContaining({ id: first, chips: 1000 })]);
+  });
+
+  test("two players kicked in the same hand both leave with their start-of-hand stacks", () => {
+    const { store, code } = game(["Ada", "Bob", "Cy", "Dee", "Eve"]);
+    store.startGame(code);
+    const a = actor(store, code);
+    store.act(code, a, { type: "raise", amount: 100 });
+    const b = actor(store, code);
+    store.act(code, b, { type: "call" });
+    store.kickPlayer(code, a);
+    store.kickPlayer(code, b);
+    const over = store.endNight(code);
+    expect(over).toMatchObject({ reason: "hostEnded", winner: null });
+    expect(over.standings.filter((x) => x.kicked).map((x) => [x.playerId, x.chips]).sort()).toEqual(
+      [[a, 1000], [b, 1000]].sort(),
+    );
+    expect(sums(store, code)).toEqual({ seated: 3000, kicked: 2000, total: 5000 });
+    expect(store.getRoom(code)!.kickedChips).toBe(2000);
+  });
+
+  test("a kicked blind gets the blind back; a kicked player who hadn't bet leaves with the same stack", () => {
+    const { store, code } = game(["Ada", "Bob", "Cy", "Dee"]);
+    store.startGame(code);
+    const h = store.getRoom(code)!.hand!.hand;
+    const bigBlind = h.players.reduce((m, p) => (p.bet > m.bet ? p : m)).id;
+    const idle = h.players.find((p) => p.bet === 0 && p.seat !== h.toAct)!.id;
+    store.kickPlayer(code, bigBlind);
+    store.kickPlayer(code, idle);
+    const over = store.endNight(code);
+    expect(over.standings.filter((x) => x.kicked).every((x) => x.chips === 1000)).toBe(true);
+    expect(sums(store, code).total).toBe(4000);
+    expect(store.getRoom(code)!.kickedChips).toBe(2000);
+  });
+
+  test("a kick in an earlier hand keeps the chips counted then; only this hand's kick is returned", () => {
+    const { store, code } = game(["Ada", "Bob", "Cy", "Dee"]);
+    store.startGame(code);
+    const early = actor(store, code);
+    store.act(code, early, { type: "raise", amount: 300 });
+    store.kickPlayer(code, early);
+    // Everyone else folds, so the hand is settled with the kick counted at 700.
+    while (store.getRoom(code)!.hand!.result === null) store.act(code, actor(store, code), { type: "fold" });
+    store.nextHand(code);
+    const firstKicked = store.getRoom(code)!.kickedChips;
+    expect(firstKicked).toBe(700);
+    const late = actor(store, code);
+    store.act(code, late, { type: "allIn" });
+    store.kickPlayer(code, late);
+    const lateStart = store.getRoom(code)!.table!.seats.find((x) => x?.id === late)!.stack;
+    store.endNight(code);
+    const room = store.getRoom(code)!;
+    expect(room.kicked.find((k) => k.id === early)!.chips).toBe(700);
+    expect(room.kicked.find((k) => k.id === late)!.chips).toBe(lateStart);
+    expect(room.kickedChips).toBe(700 + lateStart);
+    expect(sums(store, code).seated).toBe(4000 - room.kickedChips);
+  });
+
+  test("random nights ended by the host at a random point: seated chips = stacks + rebuys − kickedChips", () => {
+    for (let night = 1; night <= 80; night++) {
+      const rand = seededRandomInt(5000 + night);
+      const count = 2 + rand(7);
+      const { store, code } = game(Array.from({ length: count }, (_, i) => `P${i}`), night, 100 + rand(5) * 100);
+      const start = store.getRoom(code)!.settings.startingStack;
+      store.startGame(code);
+      const stopAt = rand(120);
+      for (let step = 0; step < stopAt && store.getRoom(code)!.phase === "playing"; step++) {
+        const room = store.getRoom(code)!;
+        if (room.players.length > 0 && rand(6) === 0) {
+          store.kickPlayer(code, room.players[rand(room.players.length)]!.id);
+          continue;
+        }
+        if (room.waitingForRebuy || room.hand!.result !== null) {
+          const r = store.getRoom(code)!;
+          if (r.rebuyable.length > 0 && (r.waitingForRebuy || rand(2) === 0)) store.rebuy(code, r.rebuyable[0]!);
+          const r2 = store.getRoom(code)!;
+          if (r2.phase === "playing" && !r2.waitingForRebuy && r2.hand!.result !== null) store.nextHand(code);
+          continue;
+        }
+        const h = room.hand!.hand;
+        const legal = legalActions(h);
+        const a = legal[rand(legal.length)]!;
+        const action = a.type === "bet" || a.type === "raise" ? { type: a.type, amount: a.min } : { type: a.type };
+        store.act(code, h.players.find((p) => p.seat === h.toAct)!.id, action as never);
+      }
+      if (store.getRoom(code)!.phase === "playing") store.endNight(code);
+      const room = store.getRoom(code)!;
+      const { seated, kicked } = sums(store, code);
+      expect(seated).toBe(count * start + room.rebuys.length * start - room.kickedChips);
+      expect(kicked).toBe(room.kickedChips);
+      expect(room.kicked.reduce((t, k) => t + k.chips, 0)).toBe(room.kickedChips);
+    }
+  });
+});
