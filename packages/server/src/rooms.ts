@@ -463,9 +463,9 @@ export class RoomStore {
   }
 
   /**
-   * Join a room's lobby with a nickname. The nickname must pass `checkNickname` (trimmed, 1 to 20
-   * visible-or-space characters) and not match a name in the room after NFKC and
-   * lowercasing. Returns the new player's id and secret token.
+   * Join a room's lobby with a nickname. The nickname must pass `checkNickname` (trimmed, runs of
+   * spaces collapsed, 1 to 20 user-visible characters) and not match a name in the room by
+   * `nicknameKey` (NFKC, lowercased, emoji joiner and selector ignored). Returns the new player's id and secret token.
    */
   joinRoom(code: unknown, nickname: unknown): JoinResult {
     const room = this.requireRoom(code);

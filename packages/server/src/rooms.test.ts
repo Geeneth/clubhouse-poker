@@ -163,6 +163,24 @@ describe("joining", () => {
     expectRoomError(() => store.joinRoom(code, "❤"), "NICKNAME_TAKEN");
   });
 
+  test("CLB-83: runs of spaces collapse in the stored name, and duplicates use the collapsed form", () => {
+    const { store, code } = roomWith(0);
+    expect(store.joinRoom(code, "  Ada    Lovelace ").nickname).toBe("Ada Lovelace");
+    expect(store.getRoom(code)!.players.map((p) => p.nickname)).toEqual(["Ada Lovelace"]);
+    expectRoomError(() => store.joinRoom(code, "Ada Lovelace"), "NICKNAME_TAKEN");
+    expectRoomError(() => store.joinRoom(code, "ada  lovelace"), "NICKNAME_TAKEN");
+    expectRoomError(() => store.joinRoom(code, "ADA" + " ".repeat(9) + "LOVELACE"), "NICKNAME_TAKEN");
+    // The heart with and without its selector is still one name.
+    expect(store.joinRoom(code, "Ada  ❤\uFE0F").nickname).toBe("Ada ❤\uFE0F");
+    expectRoomError(() => store.joinRoom(code, "ada ❤"), "NICKNAME_TAKEN");
+  });
+
+  test("CLB-83: the England, Scotland and Wales flags are names of their own", () => {
+    const { store, code } = roomWith(0);
+    for (const name of ["🏴󠁧󠁢󠁥󠁮󠁧󠁿", "🏴󠁧󠁢󠁳󠁣󠁴󠁿", "🏴󠁧󠁢󠁷󠁬󠁳󠁿", "\u{1F3F4}"]) expect(store.joinRoom(code, name).nickname).toBe(name);
+    expectRoomError(() => store.joinRoom(code, "🏴󠁧󠁢󠁥󠁮󠁧󠁿"), "NICKNAME_TAKEN");
+  });
+
   test("the same nickname is fine in a different room", () => {
     const store = new RoomStore();
     const a = store.createRoom();

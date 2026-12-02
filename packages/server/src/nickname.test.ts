@@ -79,12 +79,67 @@ describe("checkNickname", () => {
     rejected("\uFE0F");
   });
 
-  test("length is 1 to 20 code points after trimming", () => {
+  test("length is 1 to 20 user-visible characters after trimming (CLB-83)", () => {
     expect(accepted("B".repeat(20))).toBe("B".repeat(20));
     rejected("B".repeat(21));
-    // The family emoji is 5 code points, so four fit and five don't.
-    expect(accepted("👨\u200D👩\u200D👧".repeat(4))).toBe("👨\u200D👩\u200D👧".repeat(4));
-    rejected("👨\u200D👩\u200D👧".repeat(5));
+    // A family emoji is 5 code points but one character, so twenty fit and 21 don't.
+    const family = "👨\u200D👩\u200D👧";
+    expect(accepted(family)).toBe(family);
+    expect(accepted(family.repeat(20))).toBe(family.repeat(20));
+    rejected(family.repeat(21));
+    // Flags, skin tones, keycaps and accents written as a letter plus a combining mark are one each too.
+    expect(accepted("🇬🇧".repeat(20))).toBe("🇬🇧".repeat(20));
+    expect(accepted("👩🏽\u200D💻".repeat(20))).toBe("👩🏽\u200D💻".repeat(20));
+    expect(accepted("#\uFE0F\u20E3".repeat(20))).toBe("#\uFE0F\u20E3".repeat(20));
+    expect(accepted("e\u0301".repeat(20))).toBe("e\u0301".repeat(20));
+    rejected("e\u0301".repeat(21));
+    // A mix: 19 letters and one family emoji is 20.
+    expect(accepted("A".repeat(19) + family)).toBe("A".repeat(19) + family);
+    rejected("A".repeat(20) + family);
+  });
+
+  test("the England, Scotland and Wales flags are accepted (CLB-83)", () => {
+    const tags = (code: string) => [...code].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("");
+    const flag = (code: string) => "\u{1F3F4}" + tags(code) + "\u{E007F}";
+    for (const code of ["gbeng", "gbsct", "gbwls"]) {
+      expect(accepted(flag(code))).toBe(flag(code));
+      expect(accepted(`Ada ${flag(code)}`)).toBe(`Ada ${flag(code)}`);
+      expect(accepted(`${flag(code)}${flag(code)}`)).toBe(`${flag(code)}${flag(code)}`);
+      // Each counts as one character.
+      expect(accepted(flag(code).repeat(20))).toBe(flag(code).repeat(20));
+      rejected(flag(code).repeat(21));
+    }
+    expect(accepted("🏴󠁧󠁢󠁥󠁮󠁧󠁿")).toBe(flag("gbeng")); // pasted from an emoji keyboard
+    // The plain black flag is still fine on its own.
+    expect(accepted("\u{1F3F4}")).toBe("\u{1F3F4}");
+  });
+
+  test("tag characters are still rejected outside those three flags (CLB-83)", () => {
+    const tags = (code: string) => [...code].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("");
+    const cancel = "\u{E007F}";
+    rejected(`A${tags("gbeng")}${cancel}`); // after a letter
+    rejected(`${tags("gbeng")}${cancel}`); // on their own
+    rejected(`Ada${cancel}`); // a lone cancel tag
+    rejected(`\u{1F3F4}${tags("ustx")}${cancel}`); // a subdivision flag other than the three
+    rejected(`\u{1F3F4}${tags("gbeng")}`); // no cancel tag
+    rejected(`\u{1F3F4}${tags("gben")}${cancel}`); // incomplete code
+    rejected(`\u{1F3F4}${tags("gbeng")}${cancel}${cancel}`); // an extra cancel tag
+    rejected(`\u{1F3F4}${tags("gbengx")}${cancel}`); // extra tag letters
+    rejected(`\u{1F3F3}${tags("gbeng")}${cancel}`); // white flag instead of black
+    rejected(`\u{1F3F4}${tags("GBENG")}${cancel}`); // upper-case tag letters
+    rejected(`\u{1F3F4}\u{E0020}${cancel}`); // a tag space
+  });
+
+  test("runs of spaces inside a name collapse to one (CLB-83)", () => {
+    expect(accepted("Ada   Lovelace")).toBe("Ada Lovelace");
+    expect(accepted("  A  B    C  ")).toBe("A B C");
+    expect(accepted("Mr.  T")).toBe("Mr. T");
+    // Length counts the collapsed form: 42 characters as typed, 14 once collapsed.
+    expect(accepted("ab        cd        ef        gh        ij")).toBe("ab cd ef gh ij");
+    expect(accepted("A" + " ".repeat(30) + "B".repeat(18))).toBe("A " + "B".repeat(18));
+    // Other whitespace is still rejected, not collapsed.
+    rejected("A \u00A0 B");
+    rejected("A \t B");
   });
 
   test("non-strings are rejected", () => {
@@ -102,6 +157,16 @@ describe("nicknameKey", () => {
 
   test("an emoji with or without its selector matches", () => {
     expect(nicknameKey("❤\uFE0F")).toBe(nicknameKey("❤"));
+  });
+
+  test("runs of spaces compare as one space (CLB-83)", () => {
+    expect(nicknameKey("Ada  Lovelace")).toBe(nicknameKey("ada lovelace"));
+  });
+
+  test("the England flag differs from the plain black flag", () => {
+    const england = "🏴󠁧󠁢󠁥󠁮󠁧󠁿";
+    expect(nicknameKey(england)).not.toBe(nicknameKey("\u{1F3F4}"));
+    expect(nicknameKey(england)).not.toBe(nicknameKey("🏴󠁧󠁢󠁳󠁣󠁴󠁿"));
   });
 
   test("different names stay different", () => {

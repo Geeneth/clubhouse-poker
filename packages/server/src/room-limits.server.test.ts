@@ -228,6 +228,51 @@ describe("open rooms per IP (CLB-74)", () => {
   });
 });
 
+describe("finished games don't count towards the limit (CLB-83)", () => {
+  /** Join two players from another IP and start the game in one of A's rooms. */
+  async function startGameIn(host: Client, code: string): Promise<void> {
+    for (const nickname of ["Ada", "Bo"]) {
+      const phone = await connect(B);
+      phone.send({ type: "joinRoom", roomCode: code, nickname });
+      await phone.until((c) => c.last("joined") !== undefined);
+    }
+    host.send({ type: "startGame" });
+    await host.until((c) => c.last("tableView") !== undefined);
+  }
+
+  test("a game in progress still counts; once its night is over it no longer does", async () => {
+    await start();
+    const playing = await create(A);
+    await create(A);
+    await create(A);
+    await startGameIn(playing.client, playing.code!);
+    expect(store.getRoom(playing.code!)?.phase).toBe("playing");
+    // Two lobbies and a game in progress: the limit is reached.
+    expect((await create(A)).error?.code).toBe("ROOM_LIMIT_REACHED");
+
+    playing.client.send({ type: "endNight" });
+    await playing.client.until((c) => c.last("gameOver") !== undefined);
+    // The finished room still exists (its table shows the standings) but frees its slot at once.
+    expect(store.getRoom(playing.code!)?.phase).toBe("over");
+    expect((await create(A)).code).not.toBeNull();
+    // Two lobbies and the new room: full again.
+    expect((await create(A)).error?.code).toBe("ROOM_LIMIT_REACHED");
+  });
+
+  test("several finished rooms never count, while lobbies always do", async () => {
+    await start();
+    for (let i = 0; i < MAX_OPEN_ROOMS_PER_IP; i++) {
+      const room = await create(A);
+      await startGameIn(room.client, room.code!);
+      room.client.send({ type: "endNight" });
+      await room.client.until((c) => c.last("gameOver") !== undefined);
+    }
+    // Three finished rooms from A: three new lobbies fit, and a fourth doesn't.
+    for (let i = 0; i < MAX_OPEN_ROOMS_PER_IP; i++) expect((await create(A)).code).not.toBeNull();
+    expect((await create(A)).error?.code).toBe("ROOM_LIMIT_REACHED");
+  });
+});
+
 describe("empty lobbies expire after 5 minutes (CLB-74)", () => {
   test("a lobby no player joined is deleted 5 minutes after its table screen closes, not before", async () => {
     await start();
