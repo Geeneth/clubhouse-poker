@@ -7,7 +7,7 @@ Rules that must hold at all times, in every code path. They come from the vision
 ## Chips
 
 1. **Chips are conserved.** Within a hand, the chips in all stacks, bets and pots always sum to the same total. Chips are never created or destroyed by betting, folding, side pots, showdown or payout.
-2. **Across a night, the total only changes through rebuys and kicks.** Total chips in play always equals every player's starting stack, plus the rebuys taken, minus the chips that left with kicked players. A kicked player's chips already bet in the current hand stay in the pot, like any fold; only their stack leaves.
+2. **Across a night, the total only changes through rebuys and kicks.** Total chips in play always equals every player's starting stack, plus the rebuys taken, minus the chips that left with kicked players. A kicked player's chips already bet in the current hand stay in the pot, like any fold; only their stack leaves. If the host ends the night mid-hand, the hand is called off and every bet goes back to whoever made it, kicked players included.
 3. **No negative or fractional chips.** Stacks, bets and pots are non-negative integers.
 4. **A player can never bet more than their stack.** A bet for the whole stack is an all-in.
 5. **Pots are paid out in full.** After showdown (or when everyone else folds) the pot and all side pots are empty and every chip has gone to an eligible player.
