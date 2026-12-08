@@ -2,9 +2,17 @@
 // TRUST_PROXY=true) client IPs come from X-Forwarded-For: the entry TRUST_PROXY_HOPS (default 1)
 // from the right, the one the proxy added.
 import { proxyHopsFromEnv, trustProxyFromEnv } from "./client-ip";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { portFromEnv, startServer } from "./server";
 
+// Serve the built web app (`pnpm build`) when it exists; STATIC_DIR overrides where it is.
+const builtWeb = fileURLToPath(new URL("../../web/dist", import.meta.url));
+const staticDir = resolve(process.env.STATIC_DIR || builtWeb);
+
 const server = await startServer({
+  staticDir: existsSync(staticDir) ? staticDir : undefined,
   port: portFromEnv(process.env.PORT),
   trustProxy: trustProxyFromEnv(process.env),
   proxyHops: proxyHopsFromEnv(process.env),

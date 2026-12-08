@@ -1,3 +1,4 @@
+import "../brand.css";
 import { mount } from "svelte";
 import Table from "./Table.svelte";
 
