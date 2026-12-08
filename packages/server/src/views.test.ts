@@ -54,6 +54,7 @@ describe("tableView", () => {
       stage: "betting",
       board: [],
       pot: 0,
+      pots: [],
       currentBet: 10,
       blinds: { small: 5, big: 10 },
       blindLevel: 1,
@@ -138,6 +139,65 @@ describe("tableView", () => {
     expect(view.board.map((c) => cardId(c as Card))).toEqual(room().hand!.hand.board.map(cardId));
     expect(cardsIn(view)).toEqual(room().hand!.hand.board.map(cardId));
     expect(view.pot).toBe(20);
+  });
+});
+
+describe("tableView pots", () => {
+  const sum = (pots: readonly { amount: number }[]) => pots.reduce((n, p) => n + p.amount, 0);
+
+  test("is a single pot with nobody all-in, and adds up to pot on every street", () => {
+    const { store, code, room, toAct } = setup(["Ada", "Bob"]);
+    expect(tableView(room(), everyone(room()))!.pots).toEqual([]);
+    store.act(code, toAct(), { type: "call" });
+    store.act(code, toAct(), { type: "check" });
+    for (let i = 0; i < 3; i++) {
+      const view = tableView(room(), everyone(room()))!;
+      expect(sum(view.pots)).toBe(view.pot);
+      if (view.pot > 0) expect(view.pots).toHaveLength(1);
+      store.act(code, toAct(), { type: "check" });
+      store.act(code, toAct(), { type: "check" });
+    }
+  });
+
+  test("an all-in for less makes a side pot with the right amounts and eligible players", () => {
+    const { room, joined } = setup(["Ada", "Bob", "Cy"]);
+    const [a, b, c] = joined.map((j) => j.playerId) as [string, string, string];
+    const live = room().hand!;
+    // Ada all-in for 30, Bob and Cy put in 100 each on earlier streets; Bob has bet 50 more this street.
+    const spec: Record<string, { contributed: number; bet: number; status: "active" | "allIn" | "folded" }> = {
+      [a]: { contributed: 30, bet: 0, status: "allIn" },
+      [b]: { contributed: 150, bet: 50, status: "active" },
+      [c]: { contributed: 100, bet: 0, status: "active" },
+    };
+    (live as { hand: unknown }).hand = { ...live.hand, pot: 230, players: live.hand.players.map((p) => ({ ...p, ...spec[p.id]! })) };
+    const view = tableView(room(), everyone(room()))!;
+    expect(view.pot).toBe(230);
+    expect(view.pots).toEqual([
+      { amount: 90, eligible: [a, b, c] },
+      { amount: 140, eligible: [b, c] },
+    ]);
+    expect(sum(view.pots)).toBe(view.pot);
+  });
+
+  test("a folded player's chips count in the amounts but they are never eligible", () => {
+    const { room, joined } = setup(["Ada", "Bob", "Cy"]);
+    const [a, b, c] = joined.map((j) => j.playerId) as [string, string, string];
+    const live = room().hand!;
+    const spec: Record<string, { contributed: number; bet: number; status: "active" | "allIn" | "folded" }> = {
+      [a]: { contributed: 20, bet: 0, status: "folded" },
+      [b]: { contributed: 60, bet: 0, status: "active" },
+      [c]: { contributed: 60, bet: 0, status: "active" },
+    };
+    (live as { hand: unknown }).hand = { ...live.hand, pot: 140, players: live.hand.players.map((p) => ({ ...p, ...spec[p.id]! })) };
+    const view = tableView(room(), everyone(room()))!;
+    expect(view.pots).toEqual([{ amount: 140, eligible: [b, c] }]);
+  });
+
+  test("adds nothing hidden", () => {
+    const { room } = setup(["Ada", "Bob"]);
+    const view = tableView(room(), everyone(room()))!;
+    expect(cardsIn(view.pots)).toEqual([]);
+    expect(Object.keys(view.pots[0] ?? { amount: 0, eligible: [] }).sort()).toEqual(["amount", "eligible"]);
   });
 });
 

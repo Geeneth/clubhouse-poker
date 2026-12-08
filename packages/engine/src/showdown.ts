@@ -96,6 +96,25 @@ export function buildPots(players: readonly PotPlayer[]): Pot[] {
   return pots;
 }
 
+/** A player's chips for `middlePots`: total put in over the hand, and the part still in front of them this street. */
+type MiddlePlayer = Pick<HandSeat, "id" | "contributed" | "bet" | "status">;
+
+/**
+ * The pots for the chips already in the middle during a hand: everything put in on earlier streets,
+ * not this street's bets (those are still in each player's `bet`). The amounts add up to the hand's
+ * `pot`. Built with `buildPots`, so side pots appear when players are all-in for different amounts.
+ * Folded players' chips count but they are never eligible. Chips nobody else has matched yet (kept in
+ * the middle because the other players are all-in) form their own pot for the player who put them in.
+ * Empty while nothing is in the middle (for example preflop before the first street ends).
+ * Player ids must be valid and unique (otherwise InvalidPlayerIdError / DuplicatePlayerIdError).
+ */
+export function middlePots(players: readonly MiddlePlayer[]): Pot[] {
+  const earlier = players.map((p) => ({ id: p.id, status: p.status, contributed: p.contributed - p.bet }));
+  const pots = buildPots(earlier);
+  for (const [id, amount] of uncalledChips(earlier)) pots.push({ amount, eligible: [id] });
+  return pots;
+}
+
 /**
  * Pay out every pot of a finished hand (stage "showdown" or "fold"). Pure: returns a new hand.
  * Each pot goes to the best hand among its eligible players; ties split evenly and odd chips go

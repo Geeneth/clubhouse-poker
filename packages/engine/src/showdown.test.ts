@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  applyAction, buildPots, uncalledChips, createDeck, createTable, settleHand, settleShowdown, shuffle, seededRandomInt, startHand,
+  applyAction, buildPots, legalActions, middlePots, uncalledChips, createDeck, createTable, settleHand, settleShowdown, shuffle, seededRandomInt, startHand,
   type Action, type Card, type HandState, type Seat,
 } from "./index";
 
@@ -328,5 +328,41 @@ describe("uncalled bets are returned, not won (CLB-30)", () => {
     h = act(h, "a", { type: "allIn" });
     h = act(h, "b", { type: "call" });
     expect(settleShowdown(h).returned).toEqual(M({}));
+  });
+});
+
+describe("middlePots (chips already in the middle during a hand)", () => {
+  const Q = (id: string, contributed: number, bet: number, status: "active" | "allIn" | "folded" = "active") => ({ id, contributed, bet, status });
+  const sum = (pots: { amount: number }[]) => pots.reduce((s, p) => s + p.amount, 0);
+
+  test("nothing in the middle gives no pots", () => {
+    expect(middlePots([Q("a", 10, 10), Q("b", 10, 10)])).toEqual([]);
+  });
+  test("one pot when nobody is all-in, leaving out this street's bets", () => {
+    expect(middlePots([Q("a", 70, 20), Q("b", 50, 0), Q("c", 50, 0)])).toEqual([{ amount: 150, eligible: ["a", "b", "c"] }]);
+  });
+  test("an all-in for less makes a side pot; folded chips count but folded players are not eligible", () => {
+    const pots = middlePots([Q("a", 30, 0, "allIn"), Q("b", 150, 50), Q("c", 100, 0), Q("d", 20, 0, "folded")]);
+    expect(pots).toEqual([
+      { amount: 110, eligible: ["a", "b", "c"] },
+      { amount: 140, eligible: ["b", "c"] },
+    ]);
+    expect(sum(pots)).toBe(250);
+  });
+  test("chips nobody has matched yet stay in the middle as a pot for their owner", () => {
+    const pots = middlePots([Q("a", 40, 0, "allIn"), Q("b", 100, 0)]);
+    expect(pots).toEqual([{ amount: 80, eligible: ["a", "b"] }, { amount: 60, eligible: ["b"] }]);
+  });
+  test("always adds up to hand.pot on every street of a played hand", () => {
+    let h = mk([100, 100, 40]);
+    const check = () => expect(sum(middlePots(h.players))).toBe(h.pot);
+    check();
+    while (h.stage === "betting") {
+      const p = h.players.find((x) => x.seat === h.toAct)!;
+      const legal = legalActions(h).map((x) => x.type);
+      // The short stack goes all-in; the others call or check.
+      h = act(h, p.id, { type: p.id === "p2" && legal.includes("allIn") ? "allIn" : legal.includes("call") ? "call" : "check" });
+      check();
+    }
   });
 });
