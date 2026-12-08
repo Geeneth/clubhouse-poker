@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import Brand from "../lib/Brand.svelte";
   import { GameConnection, clearSession } from "../lib/connection";
+  import { ServerClock } from "../lib/clock";
+  import Game from "./Game.svelte";
   import { SCREEN_TITLES } from "../screens";
   import Lobby from "./Lobby.svelte";
   import { initialState, reduce, sentSetting, type SettingField } from "./lobbyState";
@@ -13,6 +15,7 @@
   let stopped = $state(connection.stopped);
   let view = $state(initialState(connection.roomCode !== null));
   let creating = $state(false);
+  const clock = new ServerClock();
 
   onMount(() => {
     const offState = connection.onState(() => {
@@ -20,6 +23,7 @@
       stopped = connection.stopped;
     });
     const offMessage = connection.onMessage((message) => {
+      if (message.type === "tableView") clock.sync(message.serverNow);
       view = reduce(view, message);
       if (message.type === "error" || message.type === "roomCreated") creating = false;
     });
@@ -60,9 +64,13 @@
     <p class="conn-banner" role="status" data-testid="connection-status" data-state={status}>Reconnecting…</p>
   {/if}
 {:else if view.screen === "game"}
-  <Brand title="Game in progress" kind="table" state={status}>
-    <p class="muted">Room {view.roomCode}</p>
-  </Brand>
+  {#if view.game}
+    <Game view={view.game} roomCode={view.roomCode ?? ""} {clock} connected={live} />
+  {:else}
+    <Brand title="Game in progress" kind="table" state={status}>
+      <p class="muted">Room {view.roomCode}</p>
+    </Brand>
+  {/if}
 {:else if view.screen === "over"}
   <Brand title="The night is over" kind="table" state={status}>
     <button type="button" class="start" data-testid="new-night" onclick={newNight}>Start a new night</button>
