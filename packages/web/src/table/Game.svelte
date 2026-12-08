@@ -59,13 +59,6 @@
     </span>
   </header>
 
-  {#if view.paused}
-    <div class="banner paused" role="status" data-testid="paused-banner">PAUSED</div>
-  {:else if view.waitingForRebuy}
-    <div class="banner waiting" role="status" data-testid="waiting-rebuy">
-      Waiting for a rebuy, or for the host to end the night
-    </div>
-  {/if}
   {#if !connected}
     <p class="conn-banner" role="status" data-testid="connection-status">Reconnecting…</p>
   {/if}
@@ -73,6 +66,13 @@
   <section class="stage" aria-label="Table">
     <div class="felt"></div>
     <div class="middle">
+    {#if view.paused}
+      <div class="banner paused" role="status" data-testid="paused-banner">PAUSED</div>
+    {:else if view.waitingForRebuy}
+      <div class="banner waiting" role="status" data-testid="waiting-rebuy">
+        Waiting for a rebuy, or for the host to end the night
+      </div>
+    {/if}
       <ol class="board" data-testid="board" aria-label="Community cards">
         {#each view.board as card}
           <li class="card" class:red={red(card)} data-testid="board-card">
@@ -154,18 +154,14 @@
     color: var(--cream);
   }
   .banner {
-    /* Over the table, so the seats never jump when it appears. */
-    position: absolute;
-    top: 3rem;
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 5;
+    /* In the middle of the felt, above the board, so it never covers a seat. */
     margin: 0;
-    padding: 0.3rem 2rem;
+    padding: 0.3rem 1.5rem;
     border-radius: 0.75rem;
     font-weight: 800;
     letter-spacing: 0.1em;
     font-size: 1.5rem;
+    text-align: center;
   }
   .paused {
     background: var(--pink);

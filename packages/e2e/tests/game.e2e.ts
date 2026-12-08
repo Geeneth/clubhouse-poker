@@ -143,6 +143,16 @@ async function expectNoOverlap(page: Page, seats: number) {
     const apart = b.right <= middle!.x + 1 || middle!.x + middle!.width <= b.left + 1 || b.bottom <= middle!.y + 1 || middle!.y + middle!.height <= b.top + 1;
     expect(apart, "a seat covers the pot and board").toBe(true);
   }
+  // A PAUSED or waiting-for-rebuy banner never covers a seat.
+  for (const id of ["paused-banner", "waiting-rebuy"]) {
+    const banner = page.getByTestId(id);
+    if ((await banner.count()) === 0) continue;
+    const r = (await banner.boundingBox())!;
+    for (const b of boxes) {
+      const apart = b.right <= r.x + 1 || r.x + r.width <= b.left + 1 || b.bottom <= r.y + 1 || r.y + r.height <= b.top + 1;
+      expect(apart, `${id} covers a seat`).toBe(true);
+    }
+  }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight)).toBe(true);
 }
 
@@ -229,6 +239,10 @@ test("8 players: a side pot on the flop, then PAUSED freezes the clocks", async 
   await page.waitForTimeout(2200);
   expect(await text(page, "turn-countdown")).toBe(turn);
   expect(await text(page, "blind-countdown")).toBe(blind);
+  await expectNoOverlap(page, 8);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await expectNoOverlap(page, 8);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.screenshot({ path: `${screenshots}/game-5-eight-paused-1440x900.png` });
   await hostSend(page, { type: "resume" });
   await expect(page.getByTestId("paused-banner")).toHaveCount(0);
@@ -269,6 +283,10 @@ test("2 players: heads-up at both sizes, and waiting for a rebuy after a bust", 
   await expect(page.getByTestId("waiting-rebuy")).toContainText("rebuy");
   await expect(page.getByTestId("waiting-rebuy")).toContainText("end the night");
   await expect(page.getByTestId("seat-status").filter({ hasText: "Out" })).toHaveCount(1);
+  await expectNoOverlap(page, 2);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await expectNoOverlap(page, 2);
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.screenshot({ path: `${screenshots}/game-8-two-waiting-for-rebuy-1440x900.png` });
   await context.close();
 });
