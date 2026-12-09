@@ -18,6 +18,17 @@ import {
 
 export const baseUrl = (): string => `http://127.0.0.1:${process.env.E2E_PORT ?? 4173}`;
 
+let nextNetwork = 1;
+
+/**
+ * Headers that make the server see a test as its own network (the e2e server trusts X-Forwarded-For),
+ * so tests never share the open-rooms and failed-joins limits.
+ */
+export function ownNetwork(): Record<string, string> {
+  const n = nextNetwork++ + (process.pid % 200) * 100 + 50_000;
+  return { "x-forwarded-for": `10.88.${Math.floor(n / 250) % 250}.${(n % 250) + 1}` };
+}
+
 /** One WebSocket to the server that remembers the latest of each kind of message. */
 class ScriptedClient {
   protected socket!: WebSocket;
@@ -31,9 +42,9 @@ class ScriptedClient {
   closeCode: number | null = null;
   private waiters: { test: () => boolean; resolve: () => void }[] = [];
 
-  async open(url = baseUrl()): Promise<void> {
+  async open(url = baseUrl(), headers?: Record<string, string>): Promise<void> {
     const wsUrl = url.replace(/^http/, "ws") + WS_PATH;
-    this.socket = new WebSocket(wsUrl);
+    this.socket = new WebSocket(wsUrl, { headers });
     this.socket.on("message", (data) => this.receive(JSON.parse(String(data)) as ServerMessage));
     this.socket.on("close", (code) => {
       this.closeCode = code;
@@ -126,9 +137,9 @@ export class ScriptedTable extends ScriptedClient {
   }
 
   /** Connect and create a room. */
-  static async create(url = baseUrl()): Promise<ScriptedTable> {
+  static async create(url = baseUrl(), headers?: Record<string, string>): Promise<ScriptedTable> {
     const table = new ScriptedTable();
-    await table.open(url);
+    await table.open(url, headers);
     await table.request({ type: "createRoom" }, () => table.roomCode !== "" && table.lobby !== null, "the room to be created");
     return table;
   }
@@ -182,9 +193,9 @@ export class ScriptedPhone extends ScriptedClient {
   }
 
   /** Connect and join the room with this code. */
-  static async join(roomCode: string, nickname: string, url = baseUrl()): Promise<ScriptedPhone> {
+  static async join(roomCode: string, nickname: string, url = baseUrl(), headers?: Record<string, string>): Promise<ScriptedPhone> {
     const phone = new ScriptedPhone();
-    await phone.open(url);
+    await phone.open(url, headers);
     await phone.request({ type: "joinRoom", roomCode, nickname }, () => phone.playerId !== "", `${nickname} to join`);
     return phone;
   }
