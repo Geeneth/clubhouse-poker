@@ -275,6 +275,12 @@ export interface TablePlayerView {
   readonly connected: boolean;
 }
 
+/** One pot (the main pot or a side pot) and who may win it. */
+export interface PotView {
+  readonly amount: number;
+  readonly eligible: readonly string[];
+}
+
 /** What the table screen sees, and the public part of every player's view. */
 export interface TableView {
   readonly handNumber: number;
@@ -284,6 +290,13 @@ export interface TableView {
   readonly board: readonly CardView[];
   /** Chips in the pot from earlier streets (this street's bets are in each player's `bet`). */
   readonly pot: number;
+  /**
+   * The chips in `pot` split into the main pot and any side pots, main pot first, built with the
+   * engine's pot logic. The amounts always add up to `pot`. `eligible` lists the ids of the players
+   * who can still win that pot: folded and kicked players are never in it. With nobody all-in this is
+   * a single pot; it is empty while `pot` is 0 (and once the hand is complete).
+   */
+  readonly pots: readonly PotView[];
   /** The highest bet on this street. */
   readonly currentBet: number;
   /** This hand's blinds. They stay the same for the whole hand. */
@@ -477,12 +490,26 @@ export interface ErrorMessage {
 export interface TableViewMessage {
   readonly type: "tableView";
   readonly view: TableView;
+  /**
+   * The server's clock in epoch milliseconds when this message was sent. A phone's clock can be
+   * seconds off, so clients correct countdowns with it: on receipt compute
+   * `offset = serverNow - Date.now()`, then the time left is `turnEndsAt - (Date.now() + offset)`
+   * (likewise for `nextBlindLevelAt`). Recompute the offset with every message.
+   */
+  readonly serverNow: number;
 }
 
 /** Sent to each player's phone after every change in the hand: only that player's own view. */
 export interface PlayerViewMessage {
   readonly type: "playerView";
   readonly view: PlayerView;
+  /**
+   * The server's clock in epoch milliseconds when this message was sent. A phone's clock can be
+   * seconds off, so clients correct countdowns with it: on receipt compute
+   * `offset = serverNow - Date.now()`, then the time left is `turnEndsAt - (Date.now() + offset)`
+   * (likewise for `nextBlindLevelAt`). Recompute the offset with every message.
+   */
+  readonly serverNow: number;
 }
 
 /** Sent to everyone in the room when a hand ends, after the views. */

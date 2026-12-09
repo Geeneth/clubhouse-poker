@@ -315,11 +315,11 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   const sendView = (ws: WebSocket, conn: Connection, room: Room, connected: ReadonlySet<string>): void => {
     if (conn.role === "host") {
       const table = tableView(room, connected);
-      if (table) send(ws, { type: "tableView", view: table });
+      if (table) send(ws, { type: "tableView", view: table, serverNow: clock.now() });
     } else if (conn.role === "player") {
       const player = store.playerByToken(room.code, conn.token);
       const view = player ? playerView(room, player.id, connected) : null;
-      if (view) send(ws, { type: "playerView", view });
+      if (view) send(ws, { type: "playerView", view, serverNow: clock.now() });
     }
   };
 

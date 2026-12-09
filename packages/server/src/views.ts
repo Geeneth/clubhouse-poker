@@ -2,7 +2,7 @@
 // fields, picked one by one; nothing is spread or copied wholesale from the engine's HandState, so
 // the deck and other players' hole cards can never slip in (invariants 20, 21, 22 and 25).
 import type { Card, HandResult, HandSeat, LegalAction } from "@clubhouse/engine";
-import { legalActions } from "@clubhouse/engine";
+import { legalActions, middlePots } from "@clubhouse/engine";
 import type { LiveHand } from "./play";
 import type {
   CardView,
@@ -67,6 +67,7 @@ export function tableView(room: Room, connected: ReadonlySet<string>): TableView
     stage: h.stage === "betting" ? "betting" : "complete",
     board: h.board.map(cardView),
     pot: h.pot,
+    pots: h.stage === "complete" ? [] : middlePots(h.players).map((p) => ({ amount: p.amount, eligible: [...p.eligible] })),
     currentBet: h.currentBet,
     blinds: { small: h.blinds.small, big: h.blinds.big },
     blindLevel: room.blinds ? room.blinds.level : 1,
