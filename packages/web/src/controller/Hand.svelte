@@ -3,10 +3,12 @@
   import { onMount } from "svelte";
   import type { PlayerAction } from "@clubhouse/server/protocol";
   import type { ServerClock } from "../lib/clock";
+  import HandResult from "./HandResult.svelte";
   import { cardIsRed, cardRank, formatClock, SUIT_SYMBOLS, turnMsLeft } from "../table/gameState";
   import {
     amountToCall,
     clampAmount,
+    handMode,
     isMyTurn,
     me,
     nameOf,
@@ -17,7 +19,12 @@
     type HandState,
   } from "./handState";
 
-  let { hand, clock, onAct }: { hand: HandState; clock: ServerClock; onAct: (action: PlayerAction) => void } = $props();
+  let {
+    hand,
+    clock,
+    offline = false,
+    onAct,
+  }: { hand: HandState; clock: ServerClock; /** The connection is down: nothing can be sent. */ offline?: boolean; onAct: (action: PlayerAction) => void } = $props();
 
   let tick = $state(0);
   onMount(() => {
@@ -51,11 +58,26 @@
   });
   const amount = $derived(sized ? clampAmount(chosen ?? sized.min, sized.min, sized.max) : 0);
   const quick = $derived(sized ? quickAmounts(view, sized) : []);
-  const locked = $derived(paused);
+  const locked = $derived(paused || offline);
+  const mode = $derived(handMode(view));
 </script>
 
-<section class="hand" data-testid="hand" data-paused={paused}>
-  <div class="cards" data-testid="hole-cards" aria-label="Your cards">
+<section class="hand" data-testid="hand" data-paused={paused} data-mode={mode}>
+  {#if hand.result}<HandResult result={hand.result} />{/if}
+
+  {#if mode === "folded"}
+    <p class="state folded" data-testid="state-folded" role="status">
+      <strong>You folded</strong>
+      <span>Sit tight until the next hand.</span>
+    </p>
+  {:else if mode === "allIn"}
+    <p class="state allin" data-testid="state-allin" role="status">
+      <strong>You're all-in</strong>
+      <span>Nothing left to do but hope.</span>
+    </p>
+  {/if}
+
+  <div class="cards" class:dim={mode === "folded"} data-testid="hole-cards" aria-label="Your cards">
     {#if view.hole}
       {#each view.hole as card}
         <span class="card" class:red={cardIsRed(card)} data-testid="hole-card"><span>{cardRank(card)}</span><span>{SUIT_SYMBOLS[card.suit]}</span></span>
@@ -145,6 +167,35 @@
     color: #1a0b2e;
     background: var(--cream);
     border-radius: 0.5rem;
+  }
+  .cards.dim {
+    opacity: 0.35;
+    filter: grayscale(1);
+  }
+  .state {
+    margin: 0;
+    padding: 0.6rem 0.8rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    border-radius: 0.6rem;
+  }
+  .state strong {
+    font-size: 1.3rem;
+  }
+  .state span {
+    color: var(--muted);
+  }
+  .state.folded {
+    background: var(--bg-raised);
+    border: 2px dashed #5a4a7c;
+    color: var(--muted);
+  }
+  .state.allin {
+    background: #3a1030;
+    border: 2px solid var(--pink);
+    color: var(--pink);
+    box-shadow: 0 0 1rem #ff66c455;
   }
   .card.red {
     color: #d6246e;
