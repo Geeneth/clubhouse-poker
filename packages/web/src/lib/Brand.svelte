@@ -1,5 +1,6 @@
 <script lang="ts">
   // The logo, title and connection status shared by both pages.
+  import type { Snippet } from "svelte";
   import type { ConnectionState, StopReason } from "./connection";
 
   let {
@@ -7,7 +8,14 @@
     kind,
     state = "connecting",
     stopped = null,
-  }: { title: string; kind: "table" | "phone"; state?: ConnectionState; stopped?: StopReason | null } = $props();
+    children,
+  }: {
+    title: string;
+    kind: "table" | "phone";
+    state?: ConnectionState;
+    stopped?: StopReason | null;
+    children?: Snippet;
+  } = $props();
 
   const stoppedText: Record<StopReason, string> = {
     replaced: "This page was opened somewhere else.",
@@ -31,4 +39,5 @@
   <img class="brand-logo" src="/logo.png" alt="Clubhouse Poker logo" />
   <h1>{title}</h1>
   <p class="brand-tagline" data-testid="connection-status" data-state={stopped ?? state}>{statusText}</p>
+  {@render children?.()}
 </main>

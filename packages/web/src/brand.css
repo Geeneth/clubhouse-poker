@@ -78,3 +78,259 @@ h1 {
 .brand-accent {
   color: var(--cream);
 }
+
+/* Shared controls */
+button {
+  font: inherit;
+  color: var(--cream);
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 3px solid var(--cream);
+  outline-offset: 2px;
+}
+
+.start {
+  background: var(--pink);
+  color: var(--bg);
+  border: 0;
+  border-radius: 0.75rem;
+  padding: 0.7rem 2rem;
+  font-size: 1.75rem;
+  font-weight: 800;
+  box-shadow: 0 0 1.5rem rgb(255 102 196 / 50%);
+}
+
+.error {
+  margin: 0;
+  color: #ff8a9b;
+  min-height: 1.4em;
+  font-size: 1rem;
+}
+
+.muted {
+  margin: 0;
+  color: var(--muted);
+}
+
+.conn-banner {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 0.35rem 1.25rem;
+  background: var(--pink);
+  color: var(--bg);
+  font-weight: 700;
+  border-radius: 0 0 0.75rem 0.75rem;
+}
+
+/* Table lobby: join column on the left, players and settings on the right. */
+.lobby {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: minmax(18rem, 30%) minmax(0, 1fr) minmax(16rem, 26%);
+  gap: clamp(1rem, 2vw, 2.5rem);
+  padding: clamp(1rem, 2.5vw, 3rem);
+  align-items: start;
+}
+
+.lobby h2 {
+  font-size: 1.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.lobby-join {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.6rem;
+  text-align: center;
+}
+
+.lobby-logo {
+  width: clamp(4rem, 9vmin, 7rem);
+  height: auto;
+  filter: drop-shadow(0 0 1rem rgb(255 102 196 / 45%));
+}
+
+.lobby-label {
+  margin: 0;
+  color: var(--muted);
+  font-size: 1.15rem;
+}
+
+.room-code {
+  margin: 0;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-weight: 800;
+  font-size: clamp(5rem, 11vw, 10rem);
+  letter-spacing: 0.08em;
+  line-height: 1;
+  color: var(--pink);
+  text-shadow: 0 0 0.3em rgb(255 102 196 / 60%);
+}
+
+.qr {
+  width: clamp(12rem, 24vmin, 20rem);
+  height: auto;
+  border-radius: 0.5rem;
+}
+
+.lobby-url {
+  margin: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.count {
+  color: var(--muted);
+  font-size: 1.25rem;
+}
+
+.players {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+
+.player {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "name kick" "away kick";
+  align-items: center;
+  gap: 0.15rem 0.6rem;
+  min-height: 4.25rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--bg-raised);
+  border: 2px solid #3a2763;
+  border-radius: 0.75rem;
+}
+
+.player.away {
+  border-style: dashed;
+  border-color: #8a6a1f;
+}
+
+.player.away .player-name {
+  opacity: 0.6;
+}
+
+.player-name {
+  grid-area: name;
+  font-size: 1.4rem;
+  font-weight: 700;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+}
+
+.away-badge {
+  grid-area: away;
+  justify-self: start;
+  background: #3b2d0a;
+  color: #ffd166;
+  border-radius: 0.4rem;
+  padding: 0 0.5rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.kick {
+  grid-area: kick;
+  background: transparent;
+  border: 2px solid #8b5a73;
+  border-radius: 0.5rem;
+  padding: 0.35rem 0.7rem;
+  font-size: 1rem;
+  min-width: 5.5rem;
+}
+
+.kick.confirm {
+  background: #c0264a;
+  border-color: #c0264a;
+  font-weight: 700;
+}
+
+.lobby-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.field label,
+.field .label {
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.field input {
+  background: var(--bg-raised);
+  color: var(--cream);
+  border: 2px solid #3a2763;
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  font: inherit;
+  font-size: 1.5rem;
+  width: 100%;
+}
+
+.field input[aria-invalid="true"] {
+  border-color: #ff8a9b;
+}
+
+.speeds {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.speeds button {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.5rem;
+  background: var(--bg-raised);
+  border: 2px solid #3a2763;
+  border-radius: 0.5rem;
+  padding: 0.45rem 0.75rem;
+  font-size: 1.2rem;
+}
+
+.speeds button small {
+  color: var(--muted);
+}
+
+.speeds button.selected {
+  border-color: var(--pink);
+  box-shadow: 0 0 0.8rem rgb(255 102 196 / 40%);
+}
+
+.lobby-settings .start {
+  margin-top: 0.5rem;
+}
+
+@media (max-width: 1100px) {
+  .lobby {
+    grid-template-columns: minmax(16rem, 34%) minmax(0, 1fr);
+  }
+  .lobby-settings {
+    grid-column: 1 / -1;
+  }
+}

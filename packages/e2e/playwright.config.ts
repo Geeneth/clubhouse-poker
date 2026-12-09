@@ -17,7 +17,7 @@ export default defineConfig({
     screenshot: "only-on-failure",
   },
   webServer: {
-    command: `pnpm --filter @clubhouse/web build && PORT=${port} pnpm --filter @clubhouse/server start`,
+    command: `pnpm --filter @clubhouse/web build && TRUST_PROXY=true PORT=${port} pnpm --filter @clubhouse/server start`,
     url: `http://127.0.0.1:${port}/health`,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
