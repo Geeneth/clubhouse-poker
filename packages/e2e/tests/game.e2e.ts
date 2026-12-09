@@ -290,3 +290,65 @@ test("2 players: heads-up at both sizes, and waiting for a rebuy after a bust", 
   await page.screenshot({ path: `${screenshots}/game-8-two-waiting-for-rebuy-1440x900.png` });
   await context.close();
 });
+
+const statusTexts = async (page: Page) => (await page.getByTestId("seat-status").allTextContents()).map((t) => t.trim());
+
+test("3 players: a showdown result stays on the table until the next hand, and the badges reset", async ({ browser }) => {
+  const { page, context, phones } = await setUp(browser, ["Ada", "Bob", "Cy"], { stack: 1000 });
+  const observer = phones[0]!;
+  const view = () => observer.playerView!.view.table;
+  await observer.waitFor(() => observer.playerView !== null, "hand 1");
+
+  // The first to act folds, the second goes all-in and the third calls: a showdown with a folded seat and all-in seats.
+  let folder = "";
+  const showdown: Policy = (phone, legal) => {
+    if (folder === "") folder = phone.playerId;
+    if (phone.playerId === folder) return { type: "fold" };
+    return find(legal, "allIn") ? { type: "allIn" } : find(legal, "call") ? { type: "call" } : { type: "check" };
+  };
+  await drive(phones, showdown, () => view().handNumber === 1 && view().stage === "complete", observer);
+
+  const result = page.getByTestId("hand-result");
+  await expect(result).toBeVisible();
+  await expect(result).toHaveAttribute("data-ended-by", "showdown");
+  await expect(page.getByTestId("result-hand").first()).toBeVisible();
+  expect(await page.getByTestId("result-category").first().textContent()).toMatch(/^[A-Z][a-z]+( [a-z]+)?$/);
+  await expect(page.getByTestId("result-cards").first().locator(".mini")).toHaveCount(5);
+  expect(await page.getByTestId("result-pot").count()).toBeGreaterThan(0);
+  // Nobody still shows All-in or Folded once the hand is over.
+  expect((await statusTexts(page)).filter((t) => /all-in|folded/i.test(t))).toEqual([]);
+  await page.screenshot({ path: `${screenshots}/game-9-showdown-result-1920x1080.png` });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.screenshot({ path: `${screenshots}/game-10-showdown-result-1440x900.png` });
+
+  // The result stays until the next hand is dealt, then goes, with clean seats.
+  await page.waitForTimeout(1000);
+  await expect(result).toBeVisible();
+  await observer.waitFor(() => view().handNumber === 2 && view().stage === "betting", "hand 2", 20_000);
+  await expect(page.getByTestId("hand-number")).toHaveText("Hand 2");
+  await expect(result).toHaveCount(0);
+  expect((await statusTexts(page)).filter((t) => /all-in|folded/i.test(t))).toEqual([]);
+  await context.close();
+});
+
+test("3 players: a win by folds names the winner and shows no cards", async ({ browser }) => {
+  const { page, context, phones } = await setUp(browser, ["Ada", "Bob", "Cy"], { stack: 1000 });
+  const observer = phones[0]!;
+  const view = () => observer.playerView!.view.table;
+  await observer.waitFor(() => observer.playerView !== null, "hand 1");
+  await drive(phones, () => ({ type: "fold" }), () => view().handNumber === 1 && view().stage === "complete", observer);
+
+  const result = page.getByTestId("hand-result");
+  await expect(result).toBeVisible();
+  await expect(result).toHaveAttribute("data-ended-by", "fold");
+  await expect(page.getByTestId("result-headline")).toContainText("everyone else folded");
+  await expect(page.getByTestId("result-hand")).toHaveCount(0);
+  await expect(page.getByTestId("result-cards")).toHaveCount(0);
+  expect((await statusTexts(page)).filter((t) => /all-in|folded/i.test(t))).toEqual([]);
+  await page.screenshot({ path: `${screenshots}/game-11-fold-result-1920x1080.png` });
+
+  await observer.waitFor(() => view().handNumber === 2 && view().stage === "betting", "hand 2", 20_000);
+  await expect(result).toHaveCount(0);
+  expect((await statusTexts(page)).filter((t) => /all-in|folded/i.test(t))).toEqual([]);
+  await context.close();
+});

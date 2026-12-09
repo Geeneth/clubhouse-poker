@@ -1,6 +1,6 @@
 // What the table page is showing, as a pure function of the server's messages (so it's unit tested
 // without a browser). The page only renders what the server sends; it decides nothing about the game.
-import type { ErrorMessage, Lobby, LobbySettings, ServerMessage, TableView } from "@clubhouse/server/protocol";
+import type { ErrorMessage, HandResultView, Lobby, LobbySettings, ServerMessage, TableView } from "@clubhouse/server/protocol";
 
 export type TableScreen = "resuming" | "create" | "lobby" | "game" | "over";
 export type SettingField = keyof LobbySettings;
@@ -14,6 +14,8 @@ export interface TableState {
   readonly lobby: Lobby | null;
   /** The latest public game view, once a hand has started. */
   readonly game: TableView | null;
+  /** The result of the hand that just ended; stays until the next hand is dealt. */
+  readonly result: HandResultView | null;
   /** The setting the last updateSettings message changed, so its error can be shown next to it. */
   readonly pendingSetting: SettingField | null;
   readonly createError: string | null;
@@ -29,6 +31,7 @@ export function initialState(hasSavedRoom: boolean): TableState {
     roomCode: null,
     lobby: null,
     game: null,
+    result: null,
     pendingSetting: null,
     createError: null,
     settingErrors: {},
@@ -76,7 +79,16 @@ export function reduce(state: TableState, message: ServerMessage): TableState {
       };
     }
     case "tableView":
-      return state.screen === "over" ? state : { ...state, screen: "game", game: message.view };
+      if (state.screen === "over") return state;
+      // A view of a later hand means the next hand has been dealt: its result is no longer news.
+      return {
+        ...state,
+        screen: "game",
+        game: message.view,
+        result: state.result && state.result.handNumber === message.view.handNumber ? state.result : null,
+      };
+    case "handResult":
+      return { ...state, result: message.result };
     case "gameOver":
       return { ...state, screen: "over" };
     case "error":

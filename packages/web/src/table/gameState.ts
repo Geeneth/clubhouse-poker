@@ -1,6 +1,6 @@
 // What the game view shows, as pure functions of the server's TableView (unit tested without a
 // browser). The page decides nothing about the game: it formats what the server says.
-import type { PotView, TablePlayerView, TableView } from "@clubhouse/server/protocol";
+import type { CardView, HandCategory, HandResultView, PotView, TablePlayerView, TableView } from "@clubhouse/server/protocol";
 
 /** "1:05" for 65 seconds; rounds up so a countdown reads 0:00 only when time is truly up. */
 export function formatClock(ms: number): string {
@@ -61,19 +61,101 @@ export function seatBadges(view: TableView, playerId: string): SeatBadge[] {
 }
 
 export function statusText(player: TablePlayerView, view?: Pick<TableView, "stage">): string | null {
+  const over = view?.stage === "complete";
   // A player who lost their last chips stays "allIn" in the server's view until the next hand; once the
   // hand is over with nothing left behind, they are out.
-  if (view?.stage === "complete" && player.status === "allIn" && player.stack === 0 && player.bet === 0) return "Out";
+  if (over && player.status === "allIn" && player.stack === 0 && player.bet === 0) return "Out";
   switch (player.status) {
     case "folded":
-      return "Folded";
+      // Once the hand is over, the fold and the all-in are history: the result says what happened.
+      return over ? null : "Folded";
     case "allIn":
-      return "All-in";
+      return over ? null : "All-in";
     case "out":
       return "Out";
     default:
       return null;
   }
+}
+
+/** Whether a seat is dimmed as folded: only while the hand is still being played. */
+export function seatFolded(player: TablePlayerView, view: Pick<TableView, "stage">): boolean {
+  return player.status === "folded" && view.stage !== "complete";
+}
+
+const RANKS: Record<number, string> = { 11: "J", 12: "Q", 13: "K", 14: "A" };
+export const SUIT_SYMBOLS = { clubs: "♣", diamonds: "♦", hearts: "♥", spades: "♠" } as const;
+
+export const cardRank = (card: CardView): string => RANKS[card.rank] ?? String(card.rank);
+export const cardText = (card: CardView): string => `${cardRank(card)}${SUIT_SYMBOLS[card.suit]}`;
+export const cardIsRed = (card: CardView): boolean => card.suit === "hearts" || card.suit === "diamonds";
+
+/** "full-house" -> "Full house". */
+export function categoryName(category: HandCategory): string {
+  const words = category.replace(/-/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export interface ResultPot {
+  readonly label: string;
+  readonly amount: number;
+  /** "Ada wins 40" or "Ada 20, Bob 20" for a split pot. */
+  readonly winners: string;
+}
+
+export interface ResultHand {
+  readonly playerId: string;
+  readonly name: string;
+  readonly category: string;
+  readonly hole: readonly CardView[];
+  /** The five cards that make the hand. */
+  readonly cards: readonly CardView[];
+  readonly won: number;
+}
+
+export interface ResultDisplay {
+  readonly handNumber: number;
+  readonly endedBy: "showdown" | "fold";
+  /** "Ada wins 120" / "Ada and Bob split the pot" style headline, in plain words. */
+  readonly headline: string;
+  readonly pots: readonly ResultPot[];
+  /** Showdown hands only; always empty when everyone else folded. */
+  readonly hands: readonly ResultHand[];
+  /** "Chips returned: Ada 50" or null. */
+  readonly returned: string | null;
+}
+
+/** The hand result the table keeps on screen, as plain text and card lists. Shows only what the server sent. */
+export function resultDisplay(result: HandResultView, names: ReadonlyMap<string, string>): ResultDisplay {
+  const name = (id: string) => names.get(id) ?? "Someone";
+  const won = new Map(result.winners.map((w) => [w.playerId, w.amount]));
+  const winnerNames = result.winners.map((w) => name(w.playerId));
+  const headline =
+    result.endedBy === "fold"
+      ? `${winnerNames.join(" and ") || "Nobody"} won, everyone else folded`
+      : winnerNames.length === 0
+        ? "Hand over"
+        : `${winnerNames.join(" and ")} won`;
+  const pots = result.pots.map((pot, i) => ({
+    label: i === 0 ? "Main pot" : `Side pot ${i}`,
+    amount: pot.amount,
+    winners: pot.winners.map((w) => `${name(w.playerId)} ${w.amount}`).join(", "),
+  }));
+  const hands =
+    result.endedBy === "fold"
+      ? []
+      : result.revealed.map((r) => ({
+          playerId: r.playerId,
+          name: name(r.playerId),
+          category: categoryName(r.category),
+          hole: r.hole,
+          cards: r.cards,
+          won: won.get(r.playerId) ?? 0,
+        }));
+  const returned = result.returned.length
+    ? `Chips returned: ${result.returned.map((r) => `${name(r.playerId)} ${r.amount}`).join(", ")}`
+    : null;
+  return { handNumber: result.handNumber, endedBy: result.endedBy, headline, pots, hands, returned };
 }
 
 /** Seats laid out round an ellipse, as percentages of the table area; seat 0 at the bottom, clockwise. */

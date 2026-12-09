@@ -65,7 +65,7 @@
   {/if}
 {:else if view.screen === "game"}
   {#if view.game}
-    <Game view={view.game} roomCode={view.roomCode ?? ""} {clock} connected={live} />
+    <Game view={view.game} result={view.result} roomCode={view.roomCode ?? ""} {clock} connected={live} />
   {:else}
     <Brand title="Game in progress" kind="table" state={status}>
       <p class="muted">Room {view.roomCode}</p>

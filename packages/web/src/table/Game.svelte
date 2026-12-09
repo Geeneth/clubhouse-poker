@@ -2,12 +2,18 @@
   // The live game on the shared screen. It shows what the server's table view says and decides nothing.
   // Hole cards are never in a table view, so none can be drawn here (they appear only at showdown).
   import { onMount } from "svelte";
-  import type { CardView, TableView } from "@clubhouse/server/protocol";
+  import type { HandResultView, TableView } from "@clubhouse/server/protocol";
   import type { ServerClock } from "../lib/clock";
   import {
     blindClock,
+    cardIsRed,
+    cardRank,
+    cardText,
     formatClock,
     potLabels,
+    resultDisplay,
+    seatFolded,
+    SUIT_SYMBOLS,
     seatBadges,
     seatPosition,
     statusText,
@@ -15,7 +21,13 @@
     turnMsLeft,
   } from "./gameState";
 
-  let { view, roomCode, clock, connected }: { view: TableView; roomCode: string; clock: ServerClock; connected: boolean } = $props();
+  let {
+    view,
+    result = null,
+    roomCode,
+    clock,
+    connected,
+  }: { view: TableView; result?: HandResultView | null; roomCode: string; clock: ServerClock; connected: boolean } = $props();
 
   // Re-render the countdowns a few times a second; the time itself always comes from the server clock.
   let tick = $state(0);
@@ -35,10 +47,7 @@
   const count = $derived(view.players.length);
   const names = $derived(new Map(view.players.map((p) => [p.id, p.nickname])));
 
-  const RANKS: Record<number, string> = { 11: "J", 12: "Q", 13: "K", 14: "A" };
-  const SUITS = { clubs: "♣", diamonds: "♦", hearts: "♥", spades: "♠" } as const;
-  const rank = (card: CardView) => RANKS[card.rank] ?? String(card.rank);
-  const red = (card: CardView) => card.suit === "hearts" || card.suit === "diamonds";
+  const display = $derived(result && result.handNumber === view.handNumber ? resultDisplay(result, names) : null);
 </script>
 
 <main class="game" data-testid="game" data-paused={view.paused}>
@@ -75,8 +84,8 @@
     {/if}
       <ol class="board" data-testid="board" aria-label="Community cards">
         {#each view.board as card}
-          <li class="card" class:red={red(card)} data-testid="board-card">
-            <span>{rank(card)}</span><span>{SUITS[card.suit]}</span>
+          <li class="card" class:red={cardIsRed(card)} data-testid="board-card">
+            <span>{cardRank(card)}</span><span>{SUIT_SYMBOLS[card.suit]}</span>
           </li>
         {:else}
           <li class="board-empty muted">No community cards yet</li>
@@ -90,6 +99,28 @@
           </li>
         {/each}
       </ul>
+      {#if display}
+        <section class="result" data-testid="hand-result" data-ended-by={display.endedBy} aria-label="Hand result">
+          <h2 class="result-headline" data-testid="result-headline">{display.headline}</h2>
+          {#each display.pots as pot}
+            <p class="result-pot" data-testid="result-pot">
+              <span class="pot-label">{pot.label} {pot.amount}:</span> {pot.winners}
+            </p>
+          {/each}
+          {#each display.hands as hand (hand.playerId)}
+            <div class="result-hand" data-testid="result-hand" data-player={hand.playerId}>
+              <span class="result-name">{hand.name}</span>
+              <strong data-testid="result-category">{hand.category}</strong>
+              <span class="result-cards" data-testid="result-cards">
+                {#each hand.cards as card}
+                  <span class="mini" class:red={cardIsRed(card)}>{cardText(card)}</span>
+                {/each}
+              </span>
+            </div>
+          {/each}
+          {#if display.returned}<p class="result-returned" data-testid="result-returned">{display.returned}</p>{/if}
+        </section>
+      {/if}
     </div>
 
     {#each view.players as player, i (player.id)}
@@ -99,7 +130,7 @@
       <div
         class="seat"
         class:turn
-        class:folded={player.status === "folded"}
+        class:folded={seatFolded(player, view)}
         class:out={player.status === "out"}
         class:away={!player.connected}
         style="left: {pos.x}%; top: {pos.y}%"
@@ -240,6 +271,47 @@
   }
   .pot-label {
     color: var(--muted);
+  }
+  .result {
+    width: 100%;
+    padding: 0.5rem 0.75rem;
+    background: rgb(27 11 48 / 85%);
+    border: 2px solid var(--pink);
+    border-radius: 0.75rem;
+    font-size: 1.05rem;
+    text-align: center;
+  }
+  .result p {
+    margin: 0.1rem 0;
+  }
+  .result-headline {
+    margin: 0 0 0.25rem;
+    font-size: 1.4rem;
+    color: var(--pink);
+  }
+  .result-hand {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: baseline;
+    gap: 0.1rem 0.6rem;
+  }
+  .result-name {
+    font-weight: 700;
+  }
+  .result-cards {
+    display: inline-flex;
+    gap: 0.25rem;
+  }
+  .mini {
+    padding: 0 0.3rem;
+    background: var(--cream);
+    color: #1b0b30;
+    border-radius: 0.25rem;
+    font-weight: 800;
+  }
+  .mini.red {
+    color: #d6246e;
   }
   .seat {
     position: absolute;

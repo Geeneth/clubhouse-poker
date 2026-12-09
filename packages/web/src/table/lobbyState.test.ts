@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import type { Lobby, ServerMessage, TableView } from "@clubhouse/server/protocol";
+import type { HandResultView, Lobby, ServerMessage, TableView } from "@clubhouse/server/protocol";
 import { canStart, errorText, initialState, joinUrl, reduce, sentSetting, startHint } from "./lobbyState";
 
 const settings = { startingStack: 1000, blindSpeed: "normal", turnTimerSeconds: 30 } as const;
@@ -99,5 +99,25 @@ describe("table screen state", () => {
 
   test("other errors keep the server's own words", () => {
     expect(errorText({ type: "error", code: "NOT_HOST", message: "Only the host can do that." })).toBe("Only the host can do that.");
+  });
+});
+
+describe("hand result on the table", () => {
+  const result: HandResultView = { handNumber: 2, endedBy: "fold", board: [], pots: [], winners: [], returned: [], revealed: [] };
+  const viewOf = (handNumber: number) => ({ type: "tableView", view: { handNumber }, serverNow: 0 }) as unknown as ServerMessage;
+  const playing = () => reduce(reduce(initialState(false), { type: "lobby", lobby: lobby(2, "playing") }), viewOf(2));
+
+  test("the result is kept through repeat views of the same hand and cleared when the next hand is dealt", () => {
+    let s = reduce(playing(), { type: "handResult", result });
+    expect(s.result).toBe(result);
+    s = reduce(s, viewOf(2));
+    expect(s.result).toBe(result);
+    s = reduce(s, viewOf(3));
+    expect(s.result).toBeNull();
+  });
+
+  test("a result that arrives after a reconnect's view is kept", () => {
+    const s = reduce(reduce(initialState(true), viewOf(2)), { type: "handResult", result });
+    expect(s.result).toBe(result);
   });
 });
