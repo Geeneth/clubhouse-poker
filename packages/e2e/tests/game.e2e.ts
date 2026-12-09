@@ -527,3 +527,107 @@ test("8 players with 20-character names: standings names shrink then cut off, at
   }
   await context.close();
 });
+
+// ---- Host controls (CLB-91): the table's own buttons, with scripted phones as the players. ----
+
+const seatOf = (page: Page, playerId: string) => page.locator(`[data-testid="seat"][data-player="${playerId}"]`);
+
+test("the host pauses and resumes with the Pause / Resume button", async ({ browser }) => {
+  const { page, context, phones } = await setUp(browser, ["Ada", "Bob", "Cy"], { stack: 1000 });
+  const observer = phones[0]!;
+  await observer.waitFor(() => observer.playerView !== null, "hand 1");
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => (dialogs.push(d.message()), void d.dismiss()));
+
+  await expect(page.getByTestId("pause-toggle")).toHaveText("Pause");
+  await expect(page.getByTestId("end-night")).toBeVisible();
+  await page.screenshot({ path: `${screenshots}/game-21-host-controls-1920x1080.png` });
+  await page.getByTestId("pause-toggle").click(); // pausing needs no confirmation
+  await expect(page.getByTestId("paused-banner")).toHaveText("PAUSED");
+  await expect(page.getByTestId("pause-toggle")).toHaveText("Resume");
+  await observer.waitFor(() => observer.playerView!.view.table.paused, "phones to see the pause");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expectNoOverlap(page, 3);
+  await page.screenshot({ path: `${screenshots}/game-22-host-paused-1440x900.png` });
+
+  await page.getByTestId("pause-toggle").click();
+  await expect(page.getByTestId("paused-banner")).toHaveCount(0);
+  await expect(page.getByTestId("pause-toggle")).toHaveText("Pause");
+  await observer.waitFor(() => !observer.playerView!.view.table.paused, "phones to see the resume");
+  expect(dialogs).toEqual([]);
+  await context.close();
+});
+
+test("kick mid-hand needs a second tap, then the player is dropped", async ({ browser }) => {
+  const { page, context, phones } = await setUp(browser, ["Ada", "Bob", "Cy"], { stack: 1000 });
+  const [, , cy] = phones as [ScriptedPhone, ScriptedPhone, ScriptedPhone];
+  await phones[0]!.waitFor(() => phones[0]!.playerView !== null, "hand 1");
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => (dialogs.push(d.message()), void d.dismiss()));
+  const seat = seatOf(page, cy.playerId);
+
+  await seat.getByTestId("kick").click();
+  await expect(seat.getByTestId("kick-confirm")).toBeVisible();
+  await page.screenshot({ path: `${screenshots}/game-23-kick-confirm-1920x1080.png` });
+  await page.waitForTimeout(300);
+  expect(cy.closeCode, "one tap must not kick").toBeNull();
+
+  // Cancel puts the button back; nothing was sent.
+  await seat.getByTestId("cancel-confirm").click();
+  await expect(seat.getByTestId("kick")).toBeVisible();
+  expect(cy.closeCode).toBeNull();
+
+  // Tapping another seat's Kick moves the confirmation instead of kicking anyone.
+  await seat.getByTestId("kick").click();
+  await seatOf(page, phones[1]!.playerId).getByTestId("kick").click();
+  await expect(seat.getByTestId("kick")).toBeVisible();
+  expect(cy.closeCode).toBeNull();
+  await seat.getByTestId("kick").click();
+  await seat.getByTestId("kick-confirm").click();
+  await cy.waitFor(() => cy.closeCode !== null, "Cy's phone to be closed");
+  expect(cy.closeCode).toBe(4003);
+  expect(phones[1]!.closeCode).toBeNull();
+  expect(dialogs).toEqual([]);
+  await page.screenshot({ path: `${screenshots}/game-24-after-kick-1920x1080.png` });
+  await context.close();
+});
+
+test("End night needs a second tap and then shows the game over screen", async ({ browser }) => {
+  const { page, context, phones } = await setUp(browser, ["Ada", "Bob"], { stack: 1000 });
+  await phones[0]!.waitFor(() => phones[0]!.playerView !== null, "hand 1");
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => (dialogs.push(d.message()), void d.dismiss()));
+
+  await page.getByTestId("end-night").click();
+  await expect(page.getByTestId("end-night-confirm")).toHaveText("Tap again to end the night");
+  await page.screenshot({ path: `${screenshots}/game-25-end-night-confirm-1920x1080.png` });
+  await page.getByTestId("cancel-confirm").click();
+  await expect(page.getByTestId("end-night")).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(page.getByTestId("game")).toBeVisible();
+
+  await page.getByTestId("end-night").click();
+  await page.getByTestId("end-night-confirm").click();
+  await expect(page.getByTestId("over-headline")).toHaveText("The host ended the night");
+  await phones[0]!.waitFor(() => phones[0]!.gameOver !== null, "the phones to hear the night ended");
+  expect(dialogs).toEqual([]);
+  await page.screenshot({ path: `${screenshots}/game-26-night-ended-by-button-1920x1080.png` });
+  await context.close();
+});
+
+test("a server error from a host control is shown on the table", async ({ browser }) => {
+  const { page, context, phones } = await setUp(browser, ["Ada", "Bob"], { stack: 1000 });
+  await phones[0]!.waitFor(() => phones[0]!.playerView !== null, "hand 1");
+  await page.getByTestId("pause-toggle").click();
+  await expect(page.getByTestId("paused-banner")).toBeVisible();
+  // A second pause is something the server rejects (ALREADY_PAUSED); the page has no button for it, so send it directly.
+  await hostSend(page, { type: "pause" });
+  await expect(page.getByTestId("host-error")).toBeVisible();
+  await expect(page.getByTestId("host-error")).not.toBeEmpty();
+  await page.screenshot({ path: `${screenshots}/game-27-host-error-1920x1080.png` });
+  // The next host action clears the old complaint.
+  await page.getByTestId("pause-toggle").click();
+  await expect(page.getByTestId("host-error")).toHaveCount(0);
+  await expect(page.getByTestId("paused-banner")).toHaveCount(0);
+  await context.close();
+});

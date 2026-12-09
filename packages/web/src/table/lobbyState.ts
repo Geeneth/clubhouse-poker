@@ -24,6 +24,8 @@ export interface TableState {
   readonly settingErrors: Readonly<Partial<Record<SettingField, string>>>;
   readonly startError: string | null;
   readonly kickError: string | null;
+  /** The server's complaint about the last host control (pause, resume, kick, end night) used during the game. */
+  readonly hostError: string | null;
 }
 
 /** Start on "resuming" when a saved room token exists (the connection rejoins it), else "create". */
@@ -40,6 +42,7 @@ export function initialState(hasSavedRoom: boolean): TableState {
     settingErrors: {},
     startError: null,
     kickError: null,
+    hostError: null,
   };
 }
 
@@ -60,6 +63,11 @@ export function errorText(error: ErrorMessage): string {
 export function sentSetting(state: TableState, field: SettingField): TableState {
   const { [field]: _cleared, ...rest } = state.settingErrors;
   return { ...state, pendingSetting: field, settingErrors: rest };
+}
+
+/** The host used a game control: any old complaint about the controls is stale. */
+export function sentHostAction(state: TableState): TableState {
+  return { ...state, hostError: null };
 }
 
 export function reduce(state: TableState, message: ServerMessage): TableState {
@@ -93,7 +101,7 @@ export function reduce(state: TableState, message: ServerMessage): TableState {
     case "handResult":
       return { ...state, result: message.result };
     case "gameOver":
-      return { ...state, screen: "over", gameOver: message };
+      return { ...state, screen: "over", gameOver: message, hostError: null };
     case "error":
       return applyError(state, message);
     default:
@@ -122,7 +130,11 @@ function applyError(state: TableState, error: ErrorMessage): TableState {
     case "startGame":
       return { ...state, startError: text };
     case "kickPlayer":
-      return { ...state, kickError: text };
+      return state.screen === "game" ? { ...state, hostError: text } : { ...state, kickError: text };
+    case "pause":
+    case "resume":
+    case "endNight":
+      return { ...state, hostError: text };
     default:
       return state;
   }
