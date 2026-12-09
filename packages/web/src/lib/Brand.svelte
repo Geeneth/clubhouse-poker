@@ -22,7 +22,7 @@
 
   const stoppedText: Record<StopReason, string> = {
     replaced: "This page was opened somewhere else.",
-    rateLimited: "Too many tries. Wait a minute and reload.",
+    rateLimited: "Too many failed attempts. Wait a minute and try again.",
     kicked: "The host removed you from the game.",
   };
   const statusText = $derived(

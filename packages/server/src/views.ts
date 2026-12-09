@@ -116,8 +116,9 @@ export function playerView(room: Room, playerId: string, connected: ReadonlySet<
     table,
     playerId,
     hole: me ? me.hole.map(cardView) : null,
-    // None while paused (CLB-76): nobody can act until the host resumes.
-    legalActions: myTurn && room.pausedAt === null ? legalActions(live.hand).map(legalActionView) : [],
+    // Still sent while paused (CLB-92), so a phone opened or reconnected during a pause can show the
+    // buttons disabled. Acting while paused is rejected with PAUSED (CLB-76).
+    legalActions: myTurn ? legalActions(live.hand).map(legalActionView) : [],
     busted: room.busted.includes(playerId),
     canRebuy: room.rebuyable.includes(playerId),
     rebuyPending: room.pendingRebuys.includes(playerId),

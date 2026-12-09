@@ -254,8 +254,9 @@ describe("views while paused (CLB-76)", () => {
     for (const id of ids) {
       const v = playerView(room(), id, connected)!;
       expect(v.table).toMatchObject(paused);
-      // Nobody gets action buttons while paused, not even the player to act.
-      expect(v.legalActions).toEqual([]);
+      // The player to act still gets their options while paused (CLB-92); everyone else has none.
+      if (id === toAct()) expect(v.legalActions).not.toEqual([]);
+      else expect(v.legalActions).toEqual([]);
     }
     store.resume(code);
     expect(tableView(room(), connected)).toMatchObject({ paused: false, pausedTurnMsLeft: null, pausedBlindMsLeft: null });
