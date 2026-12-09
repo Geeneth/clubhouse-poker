@@ -75,6 +75,13 @@ describe("table screen state", () => {
     expect(s.screen).toBe("over");
   });
 
+  test("the gameOver message is kept for the standings", () => {
+    const message = { type: "gameOver", reason: "winner", winner: "a", standings: [] } as const;
+    const s = reduce(initialState(false), message);
+    expect(s.gameOver).toBe(message);
+    expect(initialState(false).gameOver).toBeNull();
+  });
+
   test("a table view is kept for the game screen, and ignored after the night ends", () => {
     const game = { handNumber: 3 } as unknown as TableView;
     let s = reduce(initialState(false), { type: "tableView", view: game, serverNow: 1 });
