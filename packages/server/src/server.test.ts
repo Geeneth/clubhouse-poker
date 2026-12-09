@@ -238,14 +238,14 @@ describe("join room", () => {
     expect(store.getRoom(roomCode)!.players.map((p) => p.nickname)).toEqual(["A"]);
   });
 
-  test("CLB-83: a name of 20 joined emoji, flags and collapsed spaces gets through the wire", async () => {
+  test("CLB-83: a name of joined emoji, flags and collapsed spaces gets through the wire", async () => {
     const { host, roomCode } = await createRoom();
-    // The longest kind of emoji (a kiss with skin tones) is 15 UTF-16 units; twenty of them still fit.
+    // The longest kind of emoji (a kiss with skin tones) is 15 UTF-16 units; six of them fill the 60 code point cap (CLB-85).
     const kiss = "🧑🏻\u200D❤\uFE0F\u200D💋\u200D🧑🏼";
-    const { phone } = await join(host, roomCode, kiss.repeat(20));
-    expect(phone.received.find((m) => m.type === "joined")).toMatchObject({ nickname: kiss.repeat(20) });
+    const { phone } = await join(host, roomCode, kiss.repeat(6));
+    expect(phone.received.find((m) => m.type === "joined")).toMatchObject({ nickname: kiss.repeat(6) });
     await join(host, roomCode, "Ada   🏴󠁧󠁢󠁷󠁬󠁳󠁿");
-    expect(store.getRoom(roomCode)!.players.map((p) => p.nickname)).toEqual([kiss.repeat(20), "Ada 🏴󠁧󠁢󠁷󠁬󠁳󠁿"]);
+    expect(store.getRoom(roomCode)!.players.map((p) => p.nickname)).toEqual([kiss.repeat(6), "Ada 🏴󠁧󠁢󠁷󠁬󠁳󠁿"]);
     const other = await connect();
     const [err] = await other.request({ type: "joinRoom", roomCode, nickname: "ada 🏴󠁧󠁢󠁷󠁬󠁳󠁿" });
     expect(err).toMatchObject({ type: "error", code: "NICKNAME_TAKEN", requestType: "joinRoom" });

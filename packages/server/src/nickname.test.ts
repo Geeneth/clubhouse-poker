@@ -82,14 +82,16 @@ describe("checkNickname", () => {
   test("length is 1 to 20 user-visible characters after trimming (CLB-83)", () => {
     expect(accepted("B".repeat(20))).toBe("B".repeat(20));
     rejected("B".repeat(21));
-    // A family emoji is 5 code points but one character, so twenty fit and 21 don't.
+    // A family emoji is 5 code points but one character, so 21 are too many characters, and (CLB-85)
+    // 13 are over the 60 code point cap. Twelve fit.
     const family = "👨\u200D👩\u200D👧";
     expect(accepted(family)).toBe(family);
-    expect(accepted(family.repeat(20))).toBe(family.repeat(20));
+    expect(accepted(family.repeat(12))).toBe(family.repeat(12));
+    rejected(family.repeat(13));
     rejected(family.repeat(21));
     // Flags, skin tones, keycaps and accents written as a letter plus a combining mark are one each too.
     expect(accepted("🇬🇧".repeat(20))).toBe("🇬🇧".repeat(20));
-    expect(accepted("👩🏽\u200D💻".repeat(20))).toBe("👩🏽\u200D💻".repeat(20));
+    expect(accepted("👩🏽\u200D💻".repeat(15))).toBe("👩🏽\u200D💻".repeat(15)); // 4 code points each, 60 in all
     expect(accepted("#\uFE0F\u20E3".repeat(20))).toBe("#\uFE0F\u20E3".repeat(20));
     expect(accepted("e\u0301".repeat(20))).toBe("e\u0301".repeat(20));
     rejected("e\u0301".repeat(21));
@@ -105,8 +107,9 @@ describe("checkNickname", () => {
       expect(accepted(flag(code))).toBe(flag(code));
       expect(accepted(`Ada ${flag(code)}`)).toBe(`Ada ${flag(code)}`);
       expect(accepted(`${flag(code)}${flag(code)}`)).toBe(`${flag(code)}${flag(code)}`);
-      // Each counts as one character.
-      expect(accepted(flag(code).repeat(20))).toBe(flag(code).repeat(20));
+      // Each counts as one character (7 code points, so eight fit under the 60 code point cap).
+      expect(accepted(flag(code).repeat(8))).toBe(flag(code).repeat(8));
+      rejected(flag(code).repeat(9));
       rejected(flag(code).repeat(21));
     }
     expect(accepted("🏴󠁧󠁢󠁥󠁮󠁧󠁿")).toBe(flag("gbeng")); // pasted from an emoji keyboard
@@ -171,5 +174,63 @@ describe("nicknameKey", () => {
 
   test("different names stay different", () => {
     expect(nicknameKey("Ada")).not.toBe(nicknameKey("Adb"));
+  });
+});
+
+describe("checkNickname caps (CLB-85)", () => {
+  const lengthMsg = "Nicknames must be 1 to 20 characters.";
+  const tooLong = (n: string) => {
+    const r = checkNickname(n);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.message).toBe(lengthMsg);
+  };
+  const ok = (n: string) => expect(checkNickname(n).ok, JSON.stringify(n)).toBe(true);
+
+  const family = "\u{1F468}\u{1F3FD}‍\u{1F469}\u{1F3FD}‍\u{1F467}\u{1F3FD}‍\u{1F466}\u{1F3FD}";
+  const tag = (code: string) => [...code].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join("");
+  const subFlag = (code: string) => "\u{1F3F4}" + tag(code) + "\u{E007F}";
+
+  test("accepts a four-person family with skin tones (11 code points, 1 character)", () => {
+    expect([...family].length).toBe(11);
+    ok(family);
+  });
+  test("accepts England, Scotland and Wales flags", () => {
+    for (const code of ["gbeng", "gbsct", "gbwls"]) ok(subFlag(code));
+  });
+  test("accepts country flags", () => {
+    ok("\u{1F1FA}\u{1F1F8}");
+    ok("\u{1F1F1}\u{1F1F0}");
+  });
+  test("accepts accented names, precomposed and decomposed", () => {
+    for (const n of ["Zoë", "Renée", "Zoë", "Renée"]) ok(n);
+  });
+  test("accepts exactly 60 code points", () => {
+    ok("a\u0301\u0302".repeat(20)); // 20 characters of 3 code points
+  });
+
+  test("rejects more than 60 code points in total", () => {
+    // 20 characters of 4 code points each = 80 code points
+    tooLong("á̂̃".repeat(20));
+    // 20 letters with 19 marks each (400 code points)
+    tooLong(("a" + "́".repeat(19)).repeat(20));
+  });
+  test("rejects a character with more than 12 code points", () => {
+    tooLong("a" + "́".repeat(12)); // 13 code points
+    tooLong("a" + "́".repeat(399));
+    tooLong("ᄀ".repeat(300));
+  });
+  test("rejects 133 men joined by ZWJ", () => {
+    tooLong(Array(133).fill("\u{1F468}").join("‍"));
+  });
+  test("accepts a character of exactly 12 code points", () => {
+    ok("a" + "́".repeat(11));
+  });
+  test("counts code points after trimming and collapsing spaces", () => {
+    // 18 characters of 3 code points, a space and "b": 20 characters, 56 code points once trimmed and collapsed.
+    ok("  " + "a\u0301\u0302".repeat(18) + "   b  ");
+  });
+
+  test("nicknameKey is unchanged by the caps", () => {
+    expect(nicknameKey("Zoë")).toBe(nicknameKey("ZOË"));
   });
 });
