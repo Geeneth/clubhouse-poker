@@ -10,10 +10,16 @@
  * Two exceptions keep emoji working: the zero-width joiner (U+200D) and the emoji variation selector
  * (U+FE0F) are allowed directly next to an emoji, and the tag characters of the England, Scotland and
  * Wales flags are allowed inside exactly those flags (black flag U+1F3F4, the tag letters, cancel tag).
+ * Two more caps (CLB-85) stop very long characters: at most 60 code points in total, and at most 12
+ * code points in any one character. Both fail with the usual length message.
  */
 
 export const MIN_NICKNAME_LENGTH = 1;
 export const MAX_NICKNAME_LENGTH = 20;
+/** Most code points a whole nickname may have (CLB-85), so joined or stacked characters can't make a huge name. */
+export const MAX_NICKNAME_CODE_POINTS = 60;
+/** Most code points a single character (grapheme cluster) may have (CLB-85): fits a four-person family emoji with skin tones, and the subdivision flags. */
+export const MAX_GRAPHEME_CODE_POINTS = 12;
 
 const ZWJ = "\u200D";
 const VS16 = "\uFE0F";
@@ -62,6 +68,10 @@ export function checkNickname(nickname: unknown): NicknameCheck {
   const length = nicknameLength(name);
   if (length < MIN_NICKNAME_LENGTH || length > MAX_NICKNAME_LENGTH) {
     return { ok: false, message: lengthMessage };
+  }
+  if ([...name].length > MAX_NICKNAME_CODE_POINTS) return { ok: false, message: lengthMessage };
+  for (const { segment } of graphemes.segment(name)) {
+    if ([...segment].length > MAX_GRAPHEME_CODE_POINTS) return { ok: false, message: lengthMessage };
   }
   const chars = [...name];
   let visible = false;
