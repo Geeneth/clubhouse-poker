@@ -164,6 +164,7 @@ describe("failed joins are limited per IP (CLB-73)", () => {
     c.send({ type: "joinRoom", roomCode: code, nickname: "Stranger" });
     await c.until((x) => x.closed);
     expect(c.errors().at(-1)).toMatchObject({ code: "JOIN_RATE_LIMITED", requestType: "joinRoom" });
+    expect(c.errors().at(-1)?.message).toBe("Too many failed attempts. Wait a minute and try again.");
     expect(c.closeCode).toBe(JOIN_RATE_LIMITED_CLOSE_CODE);
     expect(c.all("joined")).toEqual([]);
   });
