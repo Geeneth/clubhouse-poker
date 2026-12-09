@@ -2,6 +2,7 @@
   // The live game on the shared screen. It shows what the server's table view says and decides nothing.
   // Hole cards are never in a table view, so none can be drawn here (they appear only at showdown).
   import { onMount } from "svelte";
+  import FitText from "./FitText.svelte";
   import type { HandResultView, TableView } from "@clubhouse/server/protocol";
   import type { ServerClock } from "../lib/clock";
   import {
@@ -94,22 +95,23 @@
       <p class="pot-total" data-testid="pot-total">Pot <strong>{total}</strong></p>
       <ul class="pots" data-testid="pots" aria-label="Pots">
         {#each pots as pot}
-          <li class="pot" data-testid="pot" data-label={pot.label} title={pot.eligible.map((id) => names.get(id) ?? id).join(", ")}>
+          <li class="pot" data-testid="pot" data-label={pot.label}>
             <span class="pot-label">{pot.label}</span> <strong>{pot.amount}</strong>
           </li>
         {/each}
       </ul>
       {#if display}
         <section class="result" data-testid="hand-result" data-ended-by={display.endedBy} aria-label="Hand result">
-          <h2 class="result-headline" data-testid="result-headline">{display.headline}</h2>
+          <h2 class="result-headline"><FitText text={display.headline} min={16} testid="result-headline" /></h2>
           {#each display.pots as pot}
             <p class="result-pot" data-testid="result-pot">
-              <span class="pot-label">{pot.label} {pot.amount}:</span> {pot.winners}
+              <span class="pot-label">{pot.label} {pot.amount}:</span>
+              <FitText text={pot.winners} />
             </p>
           {/each}
           {#each display.hands as hand (hand.playerId)}
             <div class="result-hand" data-testid="result-hand" data-player={hand.playerId}>
-              <span class="result-name">{hand.name}</span>
+              <FitText class="result-name" text={hand.name} testid="result-name" />
               <strong data-testid="result-category">{hand.category}</strong>
               <span class="result-cards" data-testid="result-cards">
                 {#each hand.cards as card}
@@ -118,7 +120,7 @@
               </span>
             </div>
           {/each}
-          {#if display.returned}<p class="result-returned" data-testid="result-returned">{display.returned}</p>{/if}
+          {#if display.returned}<p class="result-returned"><FitText text={display.returned} testid="result-returned" /></p>{/if}
         </section>
       {/if}
     </div>
@@ -141,7 +143,7 @@
         data-connected={player.connected}
       >
         <div class="seat-top">
-          <span class="seat-name" data-testid="seat-name" title={player.nickname}>{player.nickname}</span>
+          <FitText class="seat-name" text={player.nickname} testid="seat-name" />
           {#each seatBadges(view, player.id) as badge}
             <span class="badge badge-{badge}" data-testid="badge-{badge}">{badge}</span>
           {/each}
@@ -284,6 +286,15 @@
   .result p {
     margin: 0.1rem 0;
   }
+  .result-pot {
+    display: flex;
+    justify-content: center;
+    gap: 0.4rem;
+    min-width: 0;
+  }
+  .result-pot .pot-label {
+    flex: none;
+  }
   .result-headline {
     margin: 0 0 0.25rem;
     font-size: 1.4rem;
@@ -296,7 +307,7 @@
     align-items: baseline;
     gap: 0.1rem 0.6rem;
   }
-  .result-name {
+  .result-hand :global(.result-name) {
     font-weight: 700;
   }
   .result-cards {
@@ -345,13 +356,9 @@
     gap: 0.3rem;
     min-width: 0;
   }
-  .seat-name {
+  .seat-top :global(.seat-name) {
     flex: 1;
-    min-width: 0;
     font-weight: 700;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .badge {
     flex: none;

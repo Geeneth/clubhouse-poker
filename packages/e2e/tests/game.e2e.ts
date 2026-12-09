@@ -352,3 +352,86 @@ test("3 players: a win by folds names the winner and shows no cards", async ({ b
   expect((await statusTexts(page)).filter((t) => /all-in|folded/i.test(t))).toEqual([]);
   await context.close();
 });
+
+const LONG_NAMES = [
+  "WWWWWWWWWWWWWWWWWWWW",
+  "MMMMMMMMMMMMMMMMMMMM",
+  "Bartholomew Feathers",
+  "ABCDEFGHIJKLMNOPQRST",
+  "🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉",
+  "Zoë Ångström-Løvgren",
+  "Long Name Number Sev",
+  "iiiiiiiiiiiiiiiiiiii",
+];
+
+/** Every fit-to-width name is either whole, or already at the readable minimum with an ellipsis; none spills out of its box. */
+async function expectNamesFit(page: Page, testid: string, containerSelector: string) {
+  const items = await page.getByTestId(testid).evaluateAll((els, sel) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect();
+      const box = el.closest(sel)!.getBoundingClientRect();
+      return {
+        whole: el.scrollWidth <= el.clientWidth,
+        fontSize: parseFloat(getComputedStyle(el).fontSize),
+        inside: r.left >= box.left - 1 && r.right <= box.right + 1,
+        width: r.width,
+      };
+    }), containerSelector);
+  expect(items.length).toBeGreaterThan(0);
+  for (const it of items) {
+    expect(it.inside, "name stays inside its box").toBe(true);
+    expect(it.width, "name has room").toBeGreaterThan(40);
+    expect(it.whole || it.fontSize <= 14.01, "cut off only after shrinking to the minimum").toBe(true);
+  }
+}
+
+/** Result lines and seats don't overlap each other, and the result stays within the felt's middle column. */
+async function expectResultClear(page: Page) {
+  const result = (await page.getByTestId("hand-result").boundingBox())!;
+  const seats = await page.getByTestId("seat").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
+  for (const s of seats) {
+    const apart = s.right <= result.x + 1 || result.x + result.width <= s.left + 1 || s.bottom <= result.y + 1 || result.y + result.height <= s.top + 1;
+    expect(apart, "the result covers a seat").toBe(true);
+  }
+  const rows = await page.getByTestId("result-hand").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
+  for (let i = 0; i < rows.length; i++) {
+    for (let j = i + 1; j < rows.length; j++) {
+      const a = rows[i]!, b = rows[j]!;
+      expect(a.bottom <= b.top + 1 || b.bottom <= a.top + 1, `result rows ${i} and ${j} overlap`).toBe(true);
+    }
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight)).toBe(true);
+}
+
+test("8 players with 20-character names: names shrink then cut off, nothing overlaps on seats and on the result", async ({ browser }) => {
+  const { page, context, phones } = await setUp(browser, LONG_NAMES, { stack: 1000 });
+  const observer = phones[0]!;
+  const view = () => observer.playerView!.view.table;
+  await observer.waitFor(() => observer.playerView !== null, "hand 1");
+
+  await expect(page.getByTestId("seat-name")).toHaveText(LONG_NAMES);
+  await expectNamesFit(page, "seat-name", '[data-testid="seat"]');
+  await expectNoOverlap(page, 8);
+  await page.screenshot({ path: `${screenshots}/game-12-long-names-seats-1920x1080.png` });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expectNamesFit(page, "seat-name", '[data-testid="seat"]');
+  await expectNoOverlap(page, 8);
+  await page.screenshot({ path: `${screenshots}/game-13-long-names-seats-1440x900.png` });
+  await page.setViewportSize({ width: 1920, height: 1080 });
+
+  // Everyone goes all-in, so the result is a showdown with up to eight long names on it.
+  const allIn: Policy = (_phone, legal) => (find(legal, "allIn") ? { type: "allIn" } : find(legal, "call") ? { type: "call" } : { type: "check" });
+  await drive(phones, allIn, () => view().handNumber === 1 && view().stage === "complete", observer);
+  await expect(page.getByTestId("hand-result")).toBeVisible();
+  expect(await page.getByTestId("result-hand").count()).toBeGreaterThan(1);
+  for (const size of [{ width: 1920, height: 1080 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(size);
+    await expectNamesFit(page, "seat-name", '[data-testid="seat"]');
+    await expectNamesFit(page, "result-headline", '[data-testid="hand-result"]');
+    await expectNamesFit(page, "result-name", '[data-testid="hand-result"]');
+    await expectNoOverlap(page, 8);
+    await expectResultClear(page);
+    await page.screenshot({ path: `${screenshots}/game-${size.width === 1920 ? 14 : 15}-long-names-result-${size.width}x${size.height}.png` });
+  }
+  await context.close();
+});
