@@ -1,10 +1,23 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { ClientMessage, PlayerAction } from "@clubhouse/server/protocol";
+  import type { ClientMessage, GameOverMessage, PlayerAction } from "@clubhouse/server/protocol";
   import Brand from "../lib/Brand.svelte";
   import { ServerClock } from "../lib/clock";
+  import GameOver from "./GameOver.svelte";
   import Hand from "./Hand.svelte";
-  import { actMessage, applyError, applyView, clearError, emptyHand } from "./handState";
+  import Spectator from "./Spectator.svelte";
+  import {
+    RESULT_MS,
+    actMessage,
+    applyError,
+    applyResult,
+    applyView,
+    clearError,
+    clearResult,
+    emptyHand,
+    rebuyMessage,
+    standingsFor,
+  } from "./handState";
   import { GameConnection } from "../lib/connection";
   import { SCREEN_TITLES } from "../screens";
   import {
@@ -32,6 +45,9 @@
   // The in-hand screen: the latest playerView and what to show from it.
   const clock = new ServerClock();
   let hand = $state(emptyHand);
+  // Set when the night ends: the final standings replace the hand screen.
+  let over = $state<GameOverMessage | null>(null);
+  let resultTimer: ReturnType<typeof setTimeout> | null = null;
 
   let pendingJoin: ClientMessage | null = null;
   let cooldownTimer: ReturnType<typeof setTimeout> | null = null;
@@ -61,10 +77,18 @@
           const result = applyView(hand, message.view);
           hand = result.state;
           if (result.startsTurn) buzz();
+        } else if (message.type === "handResult") {
+          const before = hand;
+          hand = applyResult(hand, message.result);
+          if (hand !== before) startResultTimer(message.result.handNumber);
+        } else if (message.type === "gameOver") {
+          over = message;
         } else if (message.type === "error") {
           hand = applyError(hand, message);
         } else if (message.type === "kicked" || message.type === "replaced") {
+          // Kicked or replaced: the connection stops for good and nothing of the game stays on screen.
           hand = emptyHand;
+          over = null;
         }
         const before = view.rateLimited;
         view = reduce(view, message);
@@ -72,6 +96,14 @@
       }),
     ];
     conn.connect();
+  }
+
+  function startResultTimer(handNumber: number) {
+    if (resultTimer !== null) clearTimeout(resultTimer);
+    resultTimer = setTimeout(() => {
+      resultTimer = null;
+      hand = clearResult(hand, handNumber);
+    }, RESULT_MS);
   }
 
   function startCooldown() {
@@ -117,8 +149,14 @@
     connection.send(actMessage(current, action));
   }
 
+  function rebuy() {
+    hand = clearError(hand);
+    connection.send(rebuyMessage());
+  }
+
   function again() {
     hand = emptyHand;
+    over = null;
     view = joinAgain(view);
   }
 
@@ -127,16 +165,22 @@
     return () => {
       destroyed = true;
       if (cooldownTimer !== null) clearTimeout(cooldownTimer);
+      if (resultTimer !== null) clearTimeout(resultTimer);
       unsubscribe.forEach((off) => off());
       connection.close();
     };
   });
 
   const stoppedStatus = $derived(stopped ? "Not connected" : undefined);
+  const offline = $derived(status !== "connected");
+  const standings = $derived(over ? standingsFor(over, view.me?.playerId ?? null) : null);
   const others = $derived((view.lobby?.players ?? []).filter((p) => p.id !== view.me?.playerId));
 </script>
 
 <Brand title={SCREEN_TITLES.controller} kind="phone" state={status} statusOverride={stoppedStatus}>
+  {#if status === "reconnecting" && (view.screen === "waiting" || view.screen === "resuming")}
+    <p class="reconnecting" data-testid="reconnecting-banner" role="status">Connection lost. Reconnecting…</p>
+  {/if}
   {#if view.screen === "resuming"}
     <p class="note" data-testid="resuming">Getting your seat back…</p>
   {:else if view.screen === "join"}
@@ -173,8 +217,12 @@
       {#if view.formError}<p class="error" data-testid="form-error" role="alert">{view.formError}</p>{/if}
       <button type="submit" class="primary" data-testid="join" disabled={!canSubmit(view)}>Join</button>
     </form>
+  {:else if view.screen === "waiting" && standings}
+    <GameOver {standings} />
+  {:else if view.screen === "waiting" && hand.view && hand.view.busted}
+    <Spectator {hand} {offline} onRebuy={rebuy} />
   {:else if view.screen === "waiting" && hand.view}
-    <Hand {hand} {clock} onAct={act} />
+    <Hand {hand} {clock} {offline} onAct={act} />
   {:else if view.screen === "waiting"}
     <section class="waiting" data-testid="waiting">
       <p class="you">You're in as <strong data-testid="my-name">{view.me?.nickname}</strong></p>
@@ -195,7 +243,7 @@
     </section>
   {:else if view.screen === "kicked"}
     <section class="stopped" data-testid="kicked">
-      <p class="headline">The host removed you</p>
+      <p class="headline">The host removed you from the game</p>
       <button type="button" class="primary" data-testid="join-again" onclick={again}>Join again</button>
     </section>
   {:else if view.screen === "replaced"}
@@ -263,6 +311,16 @@
     margin: 0;
     color: #ff8f8f;
     font-size: 0.95rem;
+  }
+  .reconnecting {
+    width: min(100%, 24rem);
+    margin: 0 0 0.6rem;
+    padding: 0.6rem 0.8rem;
+    font-weight: 700;
+    text-align: center;
+    color: #1a0b2e;
+    background: #ffd166;
+    border-radius: 0.6rem;
   }
   .note,
   .room {
