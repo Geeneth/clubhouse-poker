@@ -1,7 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import type { ClientMessage } from "@clubhouse/server/protocol";
+  import type { ClientMessage, PlayerAction } from "@clubhouse/server/protocol";
   import Brand from "../lib/Brand.svelte";
+  import { ServerClock } from "../lib/clock";
+  import Hand from "./Hand.svelte";
+  import { actMessage, applyError, applyView, clearError, emptyHand } from "./handState";
   import { GameConnection } from "../lib/connection";
   import { SCREEN_TITLES } from "../screens";
   import {
@@ -26,6 +29,10 @@
     initialState(connection.roomCode !== null, codeFromSearch(globalThis.location.search), loadMemory(globalThis.localStorage)),
   );
 
+  // The in-hand screen: the latest playerView and what to show from it.
+  const clock = new ServerClock();
+  let hand = $state(emptyHand);
+
   let pendingJoin: ClientMessage | null = null;
   let cooldownTimer: ReturnType<typeof setTimeout> | null = null;
   let unsubscribe: Array<() => void> = [];
@@ -49,6 +56,16 @@
           saveMemory(globalThis.localStorage, { code: message.roomCode, nickname: message.nickname });
         }
         if (message.type === "error" || message.type === "joined") pendingJoin = null;
+        if (message.type === "playerView") {
+          clock.sync(message.serverNow);
+          const result = applyView(hand, message.view);
+          hand = result.state;
+          if (result.startsTurn) buzz();
+        } else if (message.type === "error") {
+          hand = applyError(hand, message);
+        } else if (message.type === "kicked" || message.type === "replaced") {
+          hand = emptyHand;
+        }
         const before = view.rateLimited;
         view = reduce(view, message);
         if (view.rateLimited && !before) startCooldown();
@@ -84,7 +101,24 @@
     if (!connection.send(message)) pendingJoin = message;
   }
 
+  /** Vibrate when the turn starts, where the browser allows it. */
+  function buzz() {
+    try {
+      globalThis.navigator?.vibrate?.(200);
+    } catch {
+      // Vibration is optional.
+    }
+  }
+
+  function act(action: PlayerAction) {
+    const current = hand.view;
+    if (!current) return;
+    hand = clearError(hand);
+    connection.send(actMessage(current, action));
+  }
+
   function again() {
+    hand = emptyHand;
     view = joinAgain(view);
   }
 
@@ -139,6 +173,8 @@
       {#if view.formError}<p class="error" data-testid="form-error" role="alert">{view.formError}</p>{/if}
       <button type="submit" class="primary" data-testid="join" disabled={!canSubmit(view)}>Join</button>
     </form>
+  {:else if view.screen === "waiting" && hand.view}
+    <Hand {hand} {clock} onAct={act} />
   {:else if view.screen === "waiting"}
     <section class="waiting" data-testid="waiting">
       <p class="you">You're in as <strong data-testid="my-name">{view.me?.nickname}</strong></p>
