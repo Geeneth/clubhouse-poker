@@ -7,7 +7,7 @@
   import GameOver from "./GameOver.svelte";
   import { SCREEN_TITLES } from "../screens";
   import Lobby from "./Lobby.svelte";
-  import { initialState, reduce, sentSetting, type SettingField } from "./lobbyState";
+  import { initialState, reduce, sentHostAction, sentSetting, type SettingField } from "./lobbyState";
   import type { BlindSpeed } from "@clubhouse/server/protocol";
 
   // The table screen is the host: its connection keeps the host token and rejoins the room on reload.
@@ -43,6 +43,10 @@
     view = sentSetting(view, field);
     connection.send({ type: "updateSettings", settings: { [field]: value } });
   }
+  function hostAction(message: { type: "pause" } | { type: "resume" } | { type: "endNight" } | { type: "kickPlayer"; playerId: string }) {
+    view = sentHostAction(view);
+    connection.send(message);
+  }
   function newNight() {
     const code = view.roomCode ?? connection.roomCode;
     if (code) clearSession(localStorage, "host", code);
@@ -66,7 +70,15 @@
   {/if}
 {:else if view.screen === "game"}
   {#if view.game}
-    <Game view={view.game} result={view.result} roomCode={view.roomCode ?? ""} {clock} connected={live} />
+    <Game view={view.game} result={view.result} roomCode={view.roomCode ?? ""}
+      {clock}
+      connected={live}
+      hostError={view.hostError}
+      onPause={() => hostAction({ type: "pause" })}
+      onResume={() => hostAction({ type: "resume" })}
+      onKick={(playerId) => hostAction({ type: "kickPlayer", playerId })}
+      onEndNight={() => hostAction({ type: "endNight" })}
+    />
   {:else}
     <Brand title="Game in progress" kind="table" state={status}>
       <p class="muted">Room {view.roomCode}</p>

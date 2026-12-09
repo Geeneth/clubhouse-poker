@@ -5,6 +5,7 @@
   import FitText from "./FitText.svelte";
   import type { HandResultView, TableView } from "@clubhouse/server/protocol";
   import type { ServerClock } from "../lib/clock";
+  import { CONFIRM_MS, END_NIGHT, kickTarget, pauseLabel, sameTarget, stillValid, tap, type Armed } from "./hostControls";
   import {
     blindClock,
     cardIsRed,
@@ -28,13 +29,55 @@
     roomCode,
     clock,
     connected,
-  }: { view: TableView; result?: HandResultView | null; roomCode: string; clock: ServerClock; connected: boolean } = $props();
+    hostError = null,
+    onPause = () => {},
+    onResume = () => {},
+    onKick = () => {},
+    onEndNight = () => {},
+  }: {
+    view: TableView;
+    result?: HandResultView | null;
+    roomCode: string;
+    clock: ServerClock;
+    connected: boolean;
+    hostError?: string | null;
+    onPause?: () => void;
+    onResume?: () => void;
+    onKick?: (playerId: string) => void;
+    onEndNight?: () => void;
+  } = $props();
+
+  // Kick and End night need a second tap on the same button; the first tap only arms it.
+  let armed = $state<Armed>(null);
+  let armTimer: ReturnType<typeof setTimeout> | undefined;
+  function press(target: Armed) {
+    const next = tap(armed, target);
+    armed = next.armed;
+    clearTimeout(armTimer);
+    if (next.fire) {
+      if (target?.kind === "kick") onKick(target.playerId);
+      else onEndNight();
+    } else {
+      armTimer = setTimeout(() => (armed = null), CONFIRM_MS);
+    }
+  }
+  const cancelArmed = () => {
+    clearTimeout(armTimer);
+    armed = null;
+  };
+  $effect(() => {
+    const ids = view.players.map((p) => p.id);
+    if (stillValid(armed, ids) !== armed) armed = null;
+  });
 
   // Re-render the countdowns a few times a second; the time itself always comes from the server clock.
   let tick = $state(0);
   onMount(() => {
     const id = setInterval(() => tick++, 250);
-    return () => clearInterval(id);
+    return () => {
+      clearInterval(id);
+      clearTimeout(armTimer);
+    };
   });
 
   const timeLeft = (deadline: number) => {
@@ -68,6 +111,19 @@
       {/if}
     </span>
   </header>
+
+  <div class="host-controls" data-testid="host-controls" aria-label="Host controls">
+    <button type="button" class="hc-btn" data-testid="pause-toggle" onclick={() => (view.paused ? onResume() : onPause())} disabled={!connected}>
+      {pauseLabel(view.paused)}
+    </button>
+    {#if sameTarget(armed, END_NIGHT)}
+      <button type="button" class="hc-btn hc-danger" data-testid="end-night-confirm" onclick={() => press(END_NIGHT)}>Tap again to end the night</button>
+      <button type="button" class="hc-btn" data-testid="cancel-confirm" onclick={cancelArmed}>Cancel</button>
+    {:else}
+      <button type="button" class="hc-btn" data-testid="end-night" onclick={() => press(END_NIGHT)} disabled={!connected}>End night</button>
+    {/if}
+    {#if hostError}<p class="error host-error" role="alert" data-testid="host-error">{hostError}</p>{/if}
+  </div>
 
   {#if !connected}
     <p class="conn-banner" role="status" data-testid="connection-status">Reconnecting…</p>
@@ -154,6 +210,14 @@
           {#if status}<span class="status" data-testid="seat-status">{status}</span>{/if}
           {#if !player.connected}<span class="away-mark" data-testid="seat-away">Disconnected</span>{/if}
         </div>
+        <div class="seat-actions">
+          {#if sameTarget(armed, kickTarget(player.id))}
+            <button type="button" class="hc-btn hc-danger hc-small" data-testid="kick-confirm" onclick={() => press(kickTarget(player.id))}>Tap again to kick</button>
+            <button type="button" class="hc-btn hc-small" data-testid="cancel-confirm" onclick={cancelArmed}>Cancel</button>
+          {:else}
+            <button type="button" class="hc-btn hc-small" data-testid="kick" onclick={() => press(kickTarget(player.id))} disabled={!connected}>Kick</button>
+          {/if}
+        </div>
         {#if turn}
           <div class="turn-timer" data-testid="turn-timer" data-frozen={view.paused}>
             <span class="turn-label">Turn</span>
@@ -185,6 +249,45 @@
   }
   .game-bar strong {
     color: var(--cream);
+  }
+  .host-controls {
+    /* A thin row under the bar, outside the table area, so it never covers a seat. */
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.75rem;
+  }
+  .host-error {
+    min-height: 0;
+    font-size: 1.1rem;
+  }
+  .hc-btn {
+    font: inherit;
+    font-size: 1rem;
+    font-weight: 700;
+    padding: 0.25rem 0.9rem;
+    border-radius: 999px;
+    border: 2px solid var(--pink);
+    background: var(--bg-raised);
+    color: var(--cream);
+    cursor: pointer;
+  }
+  .hc-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .hc-danger {
+    background: var(--pink);
+    color: var(--bg);
+  }
+  .hc-small {
+    font-size: 0.8rem;
+    padding: 0 0.6rem;
+    border-width: 1px;
+  }
+  .seat-actions {
+    display: flex;
+    gap: 0.4rem;
   }
   .banner {
     /* In the middle of the felt, above the board, so it never covers a seat. */

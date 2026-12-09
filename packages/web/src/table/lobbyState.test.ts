@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { HandResultView, Lobby, ServerMessage, TableView } from "@clubhouse/server/protocol";
-import { canStart, errorText, initialState, joinUrl, reduce, sentSetting, startHint } from "./lobbyState";
+import { canStart, errorText, initialState, joinUrl, reduce, sentHostAction, sentSetting, startHint } from "./lobbyState";
 
 const settings = { startingStack: 1000, blindSpeed: "normal", turnTimerSeconds: 30 } as const;
 const lobby = (n: number, phase: Lobby["phase"] = "lobby"): Lobby => ({
@@ -126,5 +126,24 @@ describe("hand result on the table", () => {
   test("a result that arrives after a reconnect's view is kept", () => {
     const s = reduce(reduce(initialState(true), viewOf(2)), { type: "handResult", result });
     expect(s.result).toBe(result);
+  });
+
+  test("server errors for pause, resume, kick and end night in a game are kept to show on the table", () => {
+    let s = reduce(initialState(false), { type: "lobby", lobby: lobby(3, "playing") });
+    s = reduce(s, error("ALREADY_PAUSED", "pause", "The game is already paused."));
+    expect(s.hostError).toBe("The game is already paused.");
+    s = sentHostAction(s);
+    expect(s.hostError).toBeNull();
+    for (const type of ["resume", "kickPlayer", "endNight"]) {
+      s = reduce(sentHostAction(s), error("NOT_HOST", type, `bad ${type}`));
+      expect(s.hostError).toBe(`bad ${type}`);
+    }
+    expect(s.kickError).toBeNull();
+  });
+
+  test("a kick error in the lobby still goes to the lobby's kick error", () => {
+    const s = reduce(reduce(initialState(false), { type: "lobby", lobby: lobby(3) }), error("PLAYER_NOT_FOUND", "kickPlayer", "No such player."));
+    expect(s.kickError).toBe("No such player.");
+    expect(s.hostError).toBeNull();
   });
 });
