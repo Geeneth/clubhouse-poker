@@ -273,6 +273,75 @@ describe("finished games don't count towards the limit (CLB-83)", () => {
   });
 });
 
+describe("rooms ended before any hand (CLB-84)", () => {
+  /** Create a room, end its night in the lobby, and disconnect. */
+  async function createEndLeave(ip: string): Promise<string | null> {
+    const room = await create(ip);
+    if (room.code === null) return null;
+    room.client.send({ type: "endNight" });
+    await room.client.until((c) => c.last("gameOver") !== undefined);
+    await leave([room.client], EMPTY_LOBBY_EXPIRY_MS);
+    return room.code;
+  }
+
+  test("the playtester's attack: the 4th room is refused, and the ended rooms are gone 5 minutes later", async () => {
+    await start();
+    const codes: string[] = [];
+    for (let i = 0; i < MAX_OPEN_ROOMS_PER_IP; i++) codes.push((await createEndLeave(A))!);
+    for (const code of codes) expect(store.getRoom(code)?.phase).toBe("over");
+
+    const fourth = await create(A);
+    expect(fourth.code).toBeNull();
+    expect(fourth.error?.code).toBe("ROOM_LIMIT_REACHED");
+
+    clock.advance(EMPTY_LOBBY_EXPIRY_MS - 1);
+    for (const code of codes) expect(store.getRoom(code)).toBeDefined();
+    clock.advance(1);
+    for (const code of codes) expect(store.getRoom(code)).toBeUndefined();
+    // Their slots are free again.
+    expect((await create(A)).code).not.toBeNull();
+  });
+
+  test("an ended room with players, still before any hand, counts and expires in 5 minutes too", async () => {
+    await start();
+    const room = await create(A);
+    const phone = await connect(A);
+    phone.send({ type: "joinRoom", roomCode: room.code!, nickname: "Ada" });
+    await phone.until((c) => c.last("joined") !== undefined);
+    room.client.send({ type: "endNight" });
+    await room.client.until((c) => c.last("gameOver") !== undefined);
+    await leave([room.client, phone], EMPTY_LOBBY_EXPIRY_MS, 1);
+    expect(clock.waitingFor(ROOM_EXPIRY_MS)).toBe(0);
+    clock.advance(EMPTY_LOBBY_EXPIRY_MS);
+    expect(store.getRoom(room.code!)).toBeUndefined();
+  });
+
+  test("a room that played a hand keeps the 1-hour expiry and stops counting once over", async () => {
+    await start();
+    const room = await create(A);
+    const phones: Client[] = [];
+    for (const nickname of ["Ada", "Bo"]) {
+      const phone = await connect(A);
+      phone.send({ type: "joinRoom", roomCode: room.code!, nickname });
+      await phone.until((c) => c.last("joined") !== undefined);
+      phones.push(phone);
+    }
+    room.client.send({ type: "startGame" });
+    await room.client.until((c) => c.last("tableView") !== undefined);
+    room.client.send({ type: "endNight" });
+    await room.client.until((c) => c.last("gameOver") !== undefined);
+
+    // It no longer counts: three more rooms fit.
+    for (let i = 0; i < MAX_OPEN_ROOMS_PER_IP; i++) expect((await create(A)).code).not.toBeNull();
+
+    await leave([room.client, ...phones], ROOM_EXPIRY_MS);
+    clock.advance(EMPTY_LOBBY_EXPIRY_MS);
+    expect(store.getRoom(room.code!)).toBeDefined();
+    clock.advance(ROOM_EXPIRY_MS - EMPTY_LOBBY_EXPIRY_MS);
+    expect(store.getRoom(room.code!)).toBeUndefined();
+  });
+});
+
 describe("empty lobbies expire after 5 minutes (CLB-74)", () => {
   test("a lobby no player joined is deleted 5 minutes after its table screen closes, not before", async () => {
     await start();

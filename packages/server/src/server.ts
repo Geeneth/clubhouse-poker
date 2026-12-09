@@ -35,7 +35,7 @@ export const NEXT_HAND_DELAY_MS = 4000;
 export const ROOM_EXPIRY_MS = 60 * 60 * 1000;
 /**
  * How long a lobby that no player is in lives after its last connection closes, in ms (CLB-74).
- * Rooms with players keep ROOM_EXPIRY_MS.
+ * Also used for a night that ended before any hand was dealt (CLB-84). Other rooms keep ROOM_EXPIRY_MS.
  */
 export const EMPTY_LOBBY_EXPIRY_MS = 5 * 60 * 1000;
 /**
@@ -200,13 +200,14 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
 
   /**
    * How many of this IP's rooms count towards its limit: lobbies and games in progress. A room whose
-   * night is over no longer counts (CLB-83), even before it is deleted.
+   * night is over no longer counts (CLB-83), even before it is deleted, unless it ended before any hand
+   * was dealt (CLB-84): that one keeps counting until it is deleted.
    */
   const openRoomCount = (ip: string): number => {
     let count = 0;
     for (const code of roomsByIp.get(ip) ?? []) {
       const room = store.getRoom(code);
-      if (room !== undefined && room.phase !== "over") count++;
+      if (room !== undefined && (room.phase !== "over" || room.hand === null)) count++;
     }
     return count;
   };
@@ -285,7 +286,8 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     if (!room) return;
     for (const conn of connections.values()) if (conn.roomCode === roomCode) return;
     cancelExpiry(roomCode);
-    const emptyLobby = room.phase === "lobby" && room.players.length === 0;
+    // A night that ended before any hand was dealt (CLB-84) is cleaned up as fast as an empty lobby.
+    const emptyLobby = (room.phase === "lobby" && room.players.length === 0) || (room.phase === "over" && room.hand === null);
     const timer = clock.setTimeout(() => {
       expiryTimers.delete(roomCode);
       clearNextHand(roomCode);
@@ -433,7 +435,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
 
   /** Refuse a join or reconnect from an IP with too many recent failures, and close the connection. */
   const refuseRateLimited = (ws: WebSocket, conn: Connection, inReplyTo: "joinRoom" | "reconnect"): void => {
-    sendError(ws, "JOIN_RATE_LIMITED", "Too many wrong room codes. Wait a minute and try again.", inReplyTo);
+    sendError(ws, "JOIN_RATE_LIMITED", "Too many failed attempts. Wait a minute and try again.", inReplyTo);
     conn.closing = true;
     ws.close(JOIN_RATE_LIMITED_CLOSE_CODE, "Too many failed joins");
   };
