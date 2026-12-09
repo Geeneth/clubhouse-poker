@@ -8,12 +8,15 @@
     kind,
     state = "connecting",
     stopped = null,
+    statusOverride,
     children,
   }: {
     title: string;
     kind: "table" | "phone";
     state?: ConnectionState;
     stopped?: StopReason | null;
+    /** Shown instead of the standard status line (a page that explains the stop in its own words). */
+    statusOverride?: string;
     children?: Snippet;
   } = $props();
 
@@ -23,7 +26,9 @@
     kicked: "The host removed you from the game.",
   };
   const statusText = $derived(
-    stopped
+    statusOverride !== undefined
+      ? statusOverride
+      : stopped
       ? stoppedText[stopped]
       : state === "connected"
         ? "Connected"
