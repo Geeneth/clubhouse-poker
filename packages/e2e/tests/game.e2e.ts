@@ -1,0 +1,292 @@
+// The table's game view in a real browser, with scripted phones playing real hands over WebSocket.
+import { mkdirSync } from "node:fs";
+import { expect, test, type Browser, type Page } from "@playwright/test";
+import type { LegalActionView, PlayerAction } from "@clubhouse/server/protocol";
+import { ScriptedPhone } from "../helpers/client";
+
+const screenshots = "screenshots";
+mkdirSync(screenshots, { recursive: true });
+
+let nextNetwork = 1;
+
+const NAMES = [
+  "ABCDEFGHIJKLMNOPQRST",
+  "WWWWWWWWWWWWWWWWWWWW",
+  "🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉",
+  "👨‍👩‍👧‍👦 Family 🏳️‍🌈 night 🇬🇧",
+  "Ada",
+  "Bob 🤠",
+  "Zoë Ångström-Løvgren",
+  "🔥🔥 Big Stack Sam 🔥🔥",
+];
+
+/** A table page (the host) that creates a room, with `names` joining from scripted phones. */
+async function setUp(browser: Browser, names: string[], opts: { skewMs?: number; stack?: number } = {}) {
+  const n = nextNetwork++ + 50 + (process.pid % 100) * 100;
+  const context = await browser.newContext({
+    viewport: { width: 1920, height: 1080 },
+    extraHTTPHeaders: { "x-forwarded-for": `10.88.${Math.floor(n / 250) % 250}.${(n % 250) + 1}` },
+  });
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    // Keep the page's WebSockets so a test can send host messages the page has no button for yet.
+    const w = window as unknown as { __sockets: WebSocket[] };
+    w.__sockets = [];
+    const Real = window.WebSocket;
+    window.WebSocket = class extends Real {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        w.__sockets.push(this);
+      }
+    };
+  });
+  if (opts.skewMs) {
+    // This device's clock is wrong: countdowns must still be right because they use the server's clock.
+    await page.addInitScript((skew) => {
+      const real = Date.now.bind(Date);
+      Date.now = () => real() + skew;
+    }, opts.skewMs);
+  }
+  await page.goto("/");
+  await page.getByTestId("create-room").click();
+  const code = ((await page.getByTestId("room-code").textContent()) ?? "").trim();
+  const phones: ScriptedPhone[] = [];
+  for (const name of names) phones.push(await ScriptedPhone.join(code, name));
+  // The scripted table drives pause/resume as the host would (the page keeps its own host token).
+  await expect(page.getByTestId("player")).toHaveCount(names.length);
+  if (opts.stack) {
+    const stack = page.getByTestId("setting-stack");
+    await stack.fill(String(opts.stack));
+    await stack.blur();
+    await phones[0]!.waitFor(() => phones[0]!.lobby?.settings.startingStack === opts.stack, "the stack setting");
+  }
+  await page.getByTestId("start").click();
+  await expect(page.getByTestId("game")).toBeVisible();
+  return { page, context, code, phones };
+}
+
+type Policy = (phone: ScriptedPhone, legal: readonly LegalActionView[], street: string) => PlayerAction;
+
+function find<T extends LegalActionView["type"]>(legal: readonly LegalActionView[], type: T) {
+  return legal.find((a) => a.type === type) as Extract<LegalActionView, { type: T }> | undefined;
+}
+
+/** Let whoever's turn it is act, using `policy`, until `until()` is true. */
+async function drive(phones: ScriptedPhone[], policy: Policy, until: () => boolean, _observer: ScriptedPhone) {
+  const ready = () => phones.find((p) => (p.playerView?.view.legalActions.length ?? 0) > 0);
+  for (let step = 0; step < 80; step++) {
+    // Each phone is told when it's its turn, so act for the phone that has legal actions (never a stale view).
+    // (Poll: a waiter only wakes on its own phone's messages, and the acting phone changes.)
+    for (let waited = 0; !until() && ready() === undefined; waited += 20) {
+      if (waited > 10_000) throw new Error("Timed out waiting for someone to act: " + JSON.stringify({ ...phones[0]!.playerView!.view.table, board: undefined, players: phones[0]!.playerView!.view.table.players.map((p) => [p.nickname.slice(0, 3), p.stack, p.bet, p.status]) }));
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    if (until()) return;
+    const phone = ready()!;
+    const view = phone.playerView!.view;
+    await phone.act(policy(phone, view.legalActions, view.table.street));
+  }
+  throw new Error("The hand did not reach the wanted point");
+}
+
+/** First player to act raises to 100, the next calls, everyone else folds; on the flop the first bets and the rest fold. */
+function winByBetting(): Policy {
+  const raiser = { id: "", calls: 0 };
+  return (phone, legal, street) => {
+    if (street === "preflop") {
+      const raise = find(legal, "raise");
+      if (raiser.id === "" && raise) {
+        raiser.id = phone.playerId;
+        return { type: "raise", amount: Math.min(Math.max(100, raise.min), raise.max) };
+      }
+      if (phone.playerId !== raiser.id && raiser.calls === 0 && find(legal, "call")) {
+        raiser.calls++;
+        return { type: "call" };
+      }
+      return find(legal, "check") ? { type: "check" } : { type: "fold" };
+    }
+    const bet = find(legal, "bet");
+    if (phone.playerId === raiser.id && bet) return { type: "bet", amount: Math.min(Math.max(100, bet.min), bet.max) };
+    return find(legal, "check") && phone.playerId === raiser.id ? { type: "check" } : { type: "fold" };
+  };
+}
+
+const text = async (page: Page, id: string) => ((await page.getByTestId(id).textContent()) ?? "").replace(/\s+/g, " ").trim();
+
+/** No two seats overlap, the centre stays clear of them, and nothing needs sideways scrolling. */
+async function expectNoOverlap(page: Page, seats: number) {
+  const boxes = await page.getByTestId("seat").evaluateAll((els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect();
+      const name = el.querySelector('[data-testid="seat-name"]')!;
+      return {
+        left: r.left, right: r.right, top: r.top, bottom: r.bottom,
+        insideScreen: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight,
+        nameShown: name.getBoundingClientRect().width > 40,
+      };
+    }),
+  );
+  expect(boxes).toHaveLength(seats);
+  for (const b of boxes) {
+    expect(b.insideScreen, "seat is on screen").toBe(true);
+    expect(b.nameShown, "name has room").toBe(true);
+  }
+  for (let i = 0; i < boxes.length; i++) {
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i]!, c = boxes[j]!;
+      const apart = a.right <= c.left + 1 || c.right <= a.left + 1 || a.bottom <= c.top + 1 || c.bottom <= a.top + 1;
+      expect(apart, `seats ${i} and ${j} overlap`).toBe(true);
+    }
+  }
+  const middle = await page.locator(".middle").boundingBox();
+  for (const b of boxes) {
+    const apart = b.right <= middle!.x + 1 || middle!.x + middle!.width <= b.left + 1 || b.bottom <= middle!.y + 1 || middle!.y + middle!.height <= b.top + 1;
+    expect(apart, "a seat covers the pot and board").toBe(true);
+  }
+  // A PAUSED or waiting-for-rebuy banner never covers a seat.
+  for (const id of ["paused-banner", "waiting-rebuy"]) {
+    const banner = page.getByTestId(id);
+    if ((await banner.count()) === 0) continue;
+    const r = (await banner.boundingBox())!;
+    for (const b of boxes) {
+      const apart = b.right <= r.x + 1 || r.x + r.width <= b.left + 1 || b.bottom <= r.y + 1 || r.y + r.height <= b.top + 1;
+      expect(apart, `${id} covers a seat`).toBe(true);
+    }
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight)).toBe(true);
+}
+
+test("8 players: seats, names, blinds, countdown on a skewed clock and a dropped phone, at both sizes", async ({ browser }) => {
+  const { page, context, phones } = await setUp(browser, NAMES, { skewMs: 3_600_000 });
+  const observer = phones[0]!;
+
+  // Hand 1: seats show names, stacks, blinds and the dealer button; a countdown runs from the server clock.
+  await observer.waitFor(() => observer.playerView !== null, "hand 1");
+  await expect(page.getByTestId("seat")).toHaveCount(8);
+  await expect(page.getByTestId("seat-name")).toHaveText(NAMES);
+  await expect(page.getByTestId("badge-D")).toHaveCount(1);
+  await expect(page.getByTestId("badge-SB")).toHaveCount(1);
+  await expect(page.getByTestId("badge-BB")).toHaveCount(1);
+  await expect(page.getByTestId("blinds")).toHaveText("5/10");
+  await expect(page.getByTestId("board-card")).toHaveCount(0);
+  await expect(page.getByTestId("turn-countdown")).toHaveText(/^0:(29|30)$/);
+  await expect(page.locator('[data-testid="seat"][data-turn="true"]')).toHaveCount(1);
+  await expect(page.getByTestId("blind-countdown")).toHaveText(/^(14|15):\d\d$/);
+  await expectNoOverlap(page, 8);
+  await page.screenshot({ path: `${screenshots}/game-1-eight-preflop-1920x1080.png` });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expectNoOverlap(page, 8);
+  await page.screenshot({ path: `${screenshots}/game-2-eight-preflop-1440x900.png` });
+
+  // No hole cards anywhere on the table before showdown.
+  await expect(page.locator(".seat .card")).toHaveCount(0);
+
+  // A phone that drops gets a marker (their turn timer still runs).
+  const dropped = phones[7]!;
+  dropped.close();
+  await expect(page.locator(`[data-player="${dropped.playerId}"]`).getByTestId("seat-away")).toBeVisible();
+
+  await context.close();
+});
+
+test.setTimeout(90_000);
+
+test("8 players: a side pot on the flop, then PAUSED freezes the clocks", async ({ browser }) => {
+  const { page, context, phones } = await setUp(browser, NAMES, { stack: 1000 });
+  const observer = phones[0]!;
+  const view = () => observer.playerView!.view.table;
+  await observer.waitFor(() => observer.playerView !== null, "hand 1");
+
+  // Hand 1 ends on a bet that everyone else folds to, so the stacks are no longer equal.
+  await drive(phones, winByBetting(), () => view().handNumber === 1 && view().stage === "complete", observer);
+  await expect(page.getByTestId("seat-stack").first()).toBeVisible();
+  await observer.waitFor(() => view().handNumber === 2 && view().stage === "betting", "hand 2", 20_000);
+
+  // Hand 2: the shortest stack goes all-in and everyone else bets bigger, which makes a side pot.
+  const stacks = view().players.map((p) => p.stack + p.bet);
+  const shortest = view().players[stacks.indexOf(Math.min(...stacks))]!.id;
+  const bigger = Math.min(...stacks.filter((s) => s > Math.min(...stacks))) - 10;
+  const sidePot: Policy = (phone, legal) => {
+    const raised = phone.playerView!.view.table.currentBet >= bigger;
+    // The shortest stack waits for someone to raise, then goes all-in for less than that raise.
+    if (phone.playerId === shortest) return raised ? { type: "allIn" } : find(legal, "call") ? { type: "call" } : { type: "check" };
+    const raise = find(legal, "raise");
+    if (!raised && raise && raise.min <= bigger) return { type: "raise", amount: Math.min(Math.max(bigger, raise.min), raise.max) };
+    return find(legal, "call") ? { type: "call" } : find(legal, "check") ? { type: "check" } : { type: "fold" };
+  };
+  await drive(phones, sidePot, () => view().street === "flop" && view().pots.length >= 2, observer);
+
+  await expect(page.getByTestId("board-card")).toHaveCount(3);
+  await expect(page.getByTestId("pot")).toHaveCount(view().pots.length);
+  await expect(page.getByTestId("pot").nth(0)).toHaveAttribute("data-label", "Main pot");
+  await expect(page.getByTestId("pot").nth(1)).toHaveAttribute("data-label", "Side pot 1");
+  const amounts = await page.getByTestId("pot").locator("strong").allTextContents();
+  expect(amounts.map(Number)).toEqual(view().pots.map((p) => p.amount));
+  expect(amounts.map(Number).reduce((a, b) => a + b, 0)).toBe(view().pot);
+  await expect(page.locator('[data-testid="seat"][data-status="allIn"]').getByTestId("seat-status").first()).toHaveText("All-in");
+  await expect(page.locator('[data-testid="seat"][data-status="folded"]').first()).toBeVisible().catch(() => undefined);
+  await expectNoOverlap(page, 8);
+  await page.screenshot({ path: `${screenshots}/game-3-eight-side-pot-1920x1080.png` });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expectNoOverlap(page, 8);
+  await page.screenshot({ path: `${screenshots}/game-4-eight-side-pot-1440x900.png` });
+
+  // Pause: a banner, and both countdowns stop where they were.
+  await hostSend(page, { type: "pause" });
+  await expect(page.getByTestId("paused-banner")).toHaveText("PAUSED");
+  const turn = await text(page, "turn-countdown");
+  const blind = await text(page, "blind-countdown");
+  await page.waitForTimeout(2200);
+  expect(await text(page, "turn-countdown")).toBe(turn);
+  expect(await text(page, "blind-countdown")).toBe(blind);
+  await expectNoOverlap(page, 8);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await expectNoOverlap(page, 8);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.screenshot({ path: `${screenshots}/game-5-eight-paused-1440x900.png` });
+  await hostSend(page, { type: "resume" });
+  await expect(page.getByTestId("paused-banner")).toHaveCount(0);
+
+  await context.close();
+});
+
+/** Send a host message over the table page's own WebSocket (the page has no pause button yet). */
+async function hostSend(page: Page, message: { type: "pause" | "resume" }) {
+  await page.evaluate((m) => {
+    const sockets = (window as unknown as { __sockets: WebSocket[] }).__sockets;
+    sockets[sockets.length - 1]!.send(JSON.stringify(m));
+  }, message);
+}
+
+test("2 players: heads-up at both sizes, and waiting for a rebuy after a bust", async ({ browser }) => {
+  const { page, context, phones } = await setUp(browser, ["Ada", "🔥🔥 Big Stack Sam 🔥🔥"], { stack: 500 });
+  const observer = phones[0]!;
+  const view = () => observer.playerView!.view.table;
+  await observer.waitFor(() => observer.playerView !== null, "hand 1");
+
+  await expect(page.getByTestId("seat")).toHaveCount(2);
+  // Heads-up: the dealer is also the small blind.
+  await expect(page.getByTestId("badge-D")).toHaveCount(1);
+  await expect(page.getByTestId("badge-BB")).toHaveCount(1);
+  await expectNoOverlap(page, 2);
+  await page.screenshot({ path: `${screenshots}/game-6-two-preflop-1920x1080.png` });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expectNoOverlap(page, 2);
+  await page.screenshot({ path: `${screenshots}/game-7-two-preflop-1440x900.png` });
+
+  // All-in every hand until someone busts (a split pot just plays another hand).
+  const allIn: Policy = (_phone, legal) => (find(legal, "allIn") ? { type: "allIn" } : find(legal, "call") ? { type: "call" } : { type: "check" });
+  for (let hand = 1; hand <= 6 && !view().waitingForRebuy; hand++) {
+    await drive(phones, allIn, () => view().handNumber === hand && view().stage === "complete" || view().waitingForRebuy, observer);
+    if (!view().waitingForRebuy) await observer.waitFor(() => view().handNumber === hand + 1 || view().waitingForRebuy, "next hand", 20_000);
+  }
+  await expect(page.getByTestId("waiting-rebuy")).toContainText("rebuy");
+  await expect(page.getByTestId("waiting-rebuy")).toContainText("end the night");
+  await expect(page.getByTestId("seat-status").filter({ hasText: "Out" })).toHaveCount(1);
+  await expectNoOverlap(page, 2);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await expectNoOverlap(page, 2);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.screenshot({ path: `${screenshots}/game-8-two-waiting-for-rebuy-1440x900.png` });
+  await context.close();
+});

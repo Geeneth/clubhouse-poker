@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import type { Lobby, ServerMessage } from "@clubhouse/server/protocol";
+import type { Lobby, ServerMessage, TableView } from "@clubhouse/server/protocol";
 import { canStart, errorText, initialState, joinUrl, reduce, sentSetting, startHint } from "./lobbyState";
 
 const settings = { startingStack: 1000, blindSpeed: "normal", turnTimerSeconds: 30 } as const;
@@ -73,6 +73,17 @@ describe("table screen state", () => {
     expect(s.screen).toBe("game");
     s = reduce(s, { type: "gameOver", reason: "hostEnded", winner: null, standings: [] });
     expect(s.screen).toBe("over");
+  });
+
+  test("a table view is kept for the game screen, and ignored after the night ends", () => {
+    const game = { handNumber: 3 } as unknown as TableView;
+    let s = reduce(initialState(false), { type: "tableView", view: game, serverNow: 1 });
+    expect(s.screen).toBe("game");
+    expect(s.game).toBe(game);
+    s = reduce(s, { type: "gameOver", reason: "hostEnded", winner: null, standings: [] });
+    s = reduce(s, { type: "tableView", view: { handNumber: 4 } as unknown as TableView, serverNow: 2 });
+    expect(s.screen).toBe("over");
+    expect(s.game).toBe(game);
   });
 
   test("Start needs 2 to 8 players", () => {

@@ -1,6 +1,6 @@
 // What the table page is showing, as a pure function of the server's messages (so it's unit tested
 // without a browser). The page only renders what the server sends; it decides nothing about the game.
-import type { ErrorMessage, Lobby, LobbySettings, ServerMessage } from "@clubhouse/server/protocol";
+import type { ErrorMessage, Lobby, LobbySettings, ServerMessage, TableView } from "@clubhouse/server/protocol";
 
 export type TableScreen = "resuming" | "create" | "lobby" | "game" | "over";
 export type SettingField = keyof LobbySettings;
@@ -12,6 +12,8 @@ export interface TableState {
   readonly screen: TableScreen;
   readonly roomCode: string | null;
   readonly lobby: Lobby | null;
+  /** The latest public game view, once a hand has started. */
+  readonly game: TableView | null;
   /** The setting the last updateSettings message changed, so its error can be shown next to it. */
   readonly pendingSetting: SettingField | null;
   readonly createError: string | null;
@@ -26,6 +28,7 @@ export function initialState(hasSavedRoom: boolean): TableState {
     screen: hasSavedRoom ? "resuming" : "create",
     roomCode: null,
     lobby: null,
+    game: null,
     pendingSetting: null,
     createError: null,
     settingErrors: {},
@@ -73,7 +76,7 @@ export function reduce(state: TableState, message: ServerMessage): TableState {
       };
     }
     case "tableView":
-      return state.screen === "over" ? state : { ...state, screen: "game" };
+      return state.screen === "over" ? state : { ...state, screen: "game", game: message.view };
     case "gameOver":
       return { ...state, screen: "over" };
     case "error":

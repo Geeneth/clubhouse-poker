@@ -154,12 +154,12 @@ test("create a room, fill it with phones, kick, change settings and start", asyn
   await page.getByTestId("start").click();
   await phone.waitFor(() => phone.playerView !== null, "the game to start");
   await expect(page.getByTestId("lobby")).toHaveCount(0);
-  await expect(page.getByText("Game in progress")).toBeVisible();
+  await expect(page.getByTestId("game")).toBeVisible();
   await page.screenshot({ path: `${screenshots}/lobby-8-started-1440x900.png` });
 
   // Reloading in a game rejoins it as host.
   await page.reload();
-  await expect(page.getByText("Game in progress")).toBeVisible();
+  await expect(page.getByTestId("game")).toBeVisible();
   for (const p of phones) p.close();
   await page.context().close();
 });
