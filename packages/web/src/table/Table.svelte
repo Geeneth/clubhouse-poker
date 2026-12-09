@@ -4,6 +4,7 @@
   import { GameConnection, clearSession } from "../lib/connection";
   import { ServerClock } from "../lib/clock";
   import Game from "./Game.svelte";
+  import GameOver from "./GameOver.svelte";
   import { SCREEN_TITLES } from "../screens";
   import Lobby from "./Lobby.svelte";
   import { initialState, reduce, sentSetting, type SettingField } from "./lobbyState";
@@ -72,9 +73,9 @@
     </Brand>
   {/if}
 {:else if view.screen === "over"}
-  <Brand title="The night is over" kind="table" state={status}>
+  <GameOver over={view.gameOver} state={status}>
     <button type="button" class="start" data-testid="new-night" onclick={newNight}>Start a new night</button>
-  </Brand>
+  </GameOver>
 {:else if view.screen === "resuming"}
   <Brand title={SCREEN_TITLES.table} kind="table" state={status}>
     <p class="muted" data-testid="resuming">Rejoining your room…</p>

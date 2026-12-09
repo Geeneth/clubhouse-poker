@@ -251,7 +251,7 @@ test("8 players: a side pot on the flop, then PAUSED freezes the clocks", async 
 });
 
 /** Send a host message over the table page's own WebSocket (the page has no pause button yet). */
-async function hostSend(page: Page, message: { type: "pause" | "resume" }) {
+async function hostSend(page: Page, message: { type: "pause" | "resume" | "endNight" } | { type: "kickPlayer"; playerId: string }) {
   await page.evaluate((m) => {
     const sockets = (window as unknown as { __sockets: WebSocket[] }).__sockets;
     sockets[sockets.length - 1]!.send(JSON.stringify(m));
@@ -432,6 +432,98 @@ test("8 players with 20-character names: names shrink then cut off, nothing over
     await expectNoOverlap(page, 8);
     await expectResultClear(page);
     await page.screenshot({ path: `${screenshots}/game-${size.width === 1920 ? 14 : 15}-long-names-result-${size.width}x${size.height}.png` });
+  }
+  await context.close();
+});
+
+const standingRows = async (page: Page) =>
+  page.getByTestId("standing").evaluateAll((els) =>
+    els.map((el) => ({
+      place: el.querySelector('[data-testid="standing-place"]')!.textContent!.trim(),
+      name: el.querySelector('[data-testid="standing-name"]')!.textContent!.trim(),
+      chips: el.querySelector('[data-testid="standing-chips"]')!.textContent!.trim(),
+      kicked: el.querySelector('[data-testid="standing-kicked"]') !== null,
+    })),
+  );
+
+test("a game played to a winner shows the winner and the final standings", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const { page, context, phones } = await setUp(browser, ["Ada", "Bob"], { stack: 100 });
+  const observer = phones[0]!;
+  const view = () => observer.playerView!.view.table;
+  await observer.waitFor(() => observer.playerView !== null, "hand 1");
+
+  // All-in every hand; a busted player takes their one rebuy, until one player holds every chip.
+  const allIn: Policy = (_phone, legal) => (find(legal, "allIn") ? { type: "allIn" } : find(legal, "call") ? { type: "call" } : { type: "check" });
+  for (let step = 0; step < 400 && phones[0]!.gameOver === null; step++) {
+    if (view().waitingForRebuy) {
+      const busted = phones.find((p) => p.playerView!.view.canRebuy);
+      if (busted) {
+        await busted.rebuy();
+        continue;
+      }
+    }
+    const handNumber = view().handNumber;
+    await drive(phones, allIn, () => phones[0]!.gameOver !== null || view().handNumber !== handNumber || view().stage === "complete" || view().waitingForRebuy, observer);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  await observer.waitFor(() => observer.gameOver !== null, "the night to end", 30_000);
+  const over = observer.gameOver!;
+  expect(over.reason).toBe("winner");
+
+  await expect(page.getByTestId("game-over")).toBeVisible();
+  await expect(page.getByTestId("over-headline")).toHaveText("Winner of the night");
+  const winner = over.standings.find((st: { playerId: string }) => st.playerId === over.winner)!;
+  await expect(page.getByTestId("over-winner")).toHaveText(winner.nickname);
+  const rows = await standingRows(page);
+  expect(rows.map((r) => r.place)).toEqual(["1", "2"]);
+  expect(rows[0]!.name).toBe(winner.nickname);
+  expect(rows[0]!.chips).toBe(String(winner.chips));
+  expect(rows[1]!.chips).toBe("0");
+  await page.screenshot({ path: `${screenshots}/game-16-game-over-winner-1920x1080.png` });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.screenshot({ path: `${screenshots}/game-17-game-over-winner-1440x900.png` });
+  await context.close();
+});
+
+test("the host ending the night shows that, with kicked players marked in the standings", async ({ browser }) => {
+  const { page, context, phones } = await setUp(browser, ["Ada", "Bob", "Cy"], { stack: 1000 });
+  const observer = phones[0]!;
+  await observer.waitFor(() => observer.playerView !== null, "hand 1");
+
+  await hostSend(page, { type: "kickPlayer", playerId: phones[2]!.playerId });
+  // The kicked phone is told and dropped; their seat leaves the table when the hand ends.
+  await phones[2]!.waitFor(() => phones[2]!.closeCode !== null, "Cy's phone to close");
+  await hostSend(page, { type: "endNight" });
+
+  await expect(page.getByTestId("over-headline")).toHaveText("The host ended the night");
+  await expect(page.getByTestId("over-winner")).toHaveCount(0);
+  const rows = await standingRows(page);
+  expect(rows.map((r) => r.name)).toEqual(expect.arrayContaining(["Ada", "Bob", "Cy"]));
+  expect(rows).toHaveLength(3);
+  expect(rows.filter((r) => r.kicked).map((r) => r.name)).toEqual(["Cy"]);
+  expect(rows[2]!.name).toBe("Cy");
+  expect(rows[2]!.place).toBe("–");
+  await page.screenshot({ path: `${screenshots}/game-18-game-over-host-ended-kicked-1920x1080.png` });
+  await context.close();
+});
+
+test("8 players with 20-character names: standings names shrink then cut off, at both sizes", async ({ browser }) => {
+  const { page, context, phones } = await setUp(browser, LONG_NAMES, { stack: 1000 });
+  await phones[0]!.waitFor(() => phones[0]!.playerView !== null, "hand 1");
+  await hostSend(page, { type: "endNight" });
+
+  await expect(page.getByTestId("standing")).toHaveCount(8);
+  expect([...(await page.getByTestId("standing-name").allTextContents())].sort()).toEqual([...LONG_NAMES].sort());
+  for (const size of [{ width: 1920, height: 1080 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(size);
+    await expectNamesFit(page, "standing-name", '[data-testid="standing"]');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const last = (await page.getByTestId("standing").last().boundingBox())!;
+    expect(last.y + last.height, "all eight rows are on screen").toBeLessThanOrEqual(size.height);
+    const button = (await page.getByTestId("new-night").boundingBox())!;
+    expect(button.y + button.height, "the new-night button is on screen").toBeLessThanOrEqual(size.height);
+    await page.screenshot({ path: `${screenshots}/game-${size.width === 1920 ? 19 : 20}-long-names-standings-${size.width}x${size.height}.png` });
   }
   await context.close();
 });
