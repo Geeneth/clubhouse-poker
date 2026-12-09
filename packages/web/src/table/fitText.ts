@@ -21,8 +21,14 @@ export function fit(node: HTMLElement, options: FitOptions) {
   const refit = () => {
     node.style.fontSize = "";
     const base = parseFloat(getComputedStyle(node).fontSize);
-    const size = fitFontSize(base, node.scrollWidth, node.clientWidth, min);
+    let size = fitFontSize(base, node.scrollWidth, node.clientWidth, min);
     if (size < base) node.style.fontSize = `${size}px`;
+    // Text width isn't exactly proportional to font size (hinting, emoji fonts, rounding), so step down until it fits.
+    const floor = Math.min(base, min);
+    while (node.scrollWidth > node.clientWidth && size > floor) {
+      size = Math.max(floor, size - 0.5);
+      node.style.fontSize = `${size}px`;
+    }
   };
   refit();
   const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(refit);
