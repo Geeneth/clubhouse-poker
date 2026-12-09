@@ -22,6 +22,7 @@ import {
   type ServerMessage,
 } from "./protocol";
 import type { PlayOutcome } from "./play";
+import { serveStatic } from "./static";
 import { parseClientMessage } from "./validate";
 import { handResultView, playerView, tableView } from "./views";
 
@@ -82,6 +83,8 @@ export const realClock: Clock = {
 };
 
 export interface StartServerOptions {
+  /** A folder of built web files to serve at / and /play/ (CLB-87). Defaults to none: only /health and /ws. */
+  readonly staticDir?: string;
   /** Port to listen on. 0 picks a free port (tests). Defaults to DEFAULT_PORT. */
   readonly port?: number;
   /** Interface to listen on. Defaults to all interfaces. */
@@ -764,8 +767,14 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
       res.end(JSON.stringify({ status: "ok" }));
       return;
     }
-    res.writeHead(404, { "content-type": "text/plain" });
-    res.end("Not found");
+    const notFound = () => {
+      res.writeHead(404, { "content-type": "text/plain" });
+      res.end("Not found");
+    };
+    if (options.staticDir === undefined) return notFound();
+    serveStatic(options.staticDir, req, res).then((served) => {
+      if (!served) notFound();
+    }, notFound);
   });
 
   const wss = new WebSocketServer({ server: http, path: WS_PATH, maxPayload: MAX_MESSAGE_BYTES });
