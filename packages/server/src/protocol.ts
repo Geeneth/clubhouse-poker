@@ -9,6 +9,8 @@
 export const WS_PATH = "/ws";
 /** The health check's path (GET). */
 export const HEALTH_PATH = "/health";
+/** The health check Render polls (CLB-93): same tiny answer as HEALTH_PATH, no game data. */
+export const HEALTHZ_PATH = "/healthz";
 
 export type BlindSpeed = "slow" | "normal" | "fast";
 
