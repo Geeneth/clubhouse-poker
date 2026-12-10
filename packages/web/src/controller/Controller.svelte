@@ -3,6 +3,7 @@
   import type { ClientMessage, GameOverMessage, PlayerAction } from "@clubhouse/server/protocol";
   import Brand from "../lib/Brand.svelte";
   import { ServerClock } from "../lib/clock";
+  import FitText from "../lib/FitText.svelte";
   import GameOver from "./GameOver.svelte";
   import Hand from "./Hand.svelte";
   import Spectator from "./Spectator.svelte";
@@ -177,6 +178,12 @@
   const others = $derived((view.lobby?.players ?? []).filter((p) => p.id !== view.me?.playerId));
 </script>
 
+{#snippet myName()}
+  {#if view.me}
+    <p class="my-name" data-testid="phone-name"><FitText text={view.me.nickname} min={14} testid="phone-name-text" /></p>
+  {/if}
+{/snippet}
+
 <Brand title={SCREEN_TITLES.controller} kind="phone" state={status} statusOverride={stoppedStatus}>
   {#if status === "reconnecting" && (view.screen === "waiting" || view.screen === "resuming")}
     <p class="reconnecting" data-testid="reconnecting-banner" role="status">Connection lost. Reconnecting…</p>
@@ -218,10 +225,13 @@
       <button type="submit" class="primary" data-testid="join" disabled={!canSubmit(view)}>Join</button>
     </form>
   {:else if view.screen === "waiting" && standings}
+    {@render myName()}
     <GameOver {standings} />
   {:else if view.screen === "waiting" && hand.view && hand.view.busted}
+    {@render myName()}
     <Spectator {hand} {offline} onRebuy={rebuy} />
   {:else if view.screen === "waiting" && hand.view}
+    {@render myName()}
     <Hand {hand} {clock} {offline} onAct={act} />
   {:else if view.screen === "waiting"}
     <section class="waiting" data-testid="waiting">
@@ -326,6 +336,15 @@
   .room {
     margin: 0;
     color: var(--muted);
+    text-align: center;
+  }
+  .my-name {
+    width: min(100%, 24rem);
+    margin: 0 0 0.2rem;
+    font-size: 1.1rem;
+    line-height: 1.3;
+    font-weight: 700;
+    color: var(--pink);
     text-align: center;
   }
   .you {

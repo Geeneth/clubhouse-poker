@@ -5,7 +5,7 @@
   import type { GameOverMessage } from "@clubhouse/server/protocol";
   import type { ConnectionState } from "../lib/connection";
   import Brand from "../lib/Brand.svelte";
-  import FitText from "./FitText.svelte";
+  import FitText from "../lib/FitText.svelte";
   import { gameOverDisplay, placeLabel } from "./gameOverState";
 
   let { over, state, children }: { over: GameOverMessage | null; state: ConnectionState; children?: Snippet } = $props();

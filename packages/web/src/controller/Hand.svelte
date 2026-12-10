@@ -146,14 +146,14 @@
     width: min(100%, 24rem);
     display: flex;
     flex-direction: column;
-    gap: 0.7rem;
+    gap: 0.4rem;
     text-align: center;
   }
   .cards {
     display: flex;
     justify-content: center;
     gap: 0.8rem;
-    min-height: 6rem;
+    min-height: 5rem;
   }
   .card {
     display: flex;
@@ -161,7 +161,7 @@
     align-items: center;
     justify-content: center;
     width: 4.2rem;
-    height: 6rem;
+    height: 5rem;
     font-size: 1.8rem;
     font-weight: 700;
     color: #1a0b2e;
