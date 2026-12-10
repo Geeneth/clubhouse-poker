@@ -314,7 +314,7 @@ test("3 players: a showdown result stays on the table until the next hand, and t
   await expect(result).toBeVisible();
   await expect(result).toHaveAttribute("data-ended-by", "showdown");
   await expect(page.getByTestId("result-hand").first()).toBeVisible();
-  expect(await page.getByTestId("result-category").first().textContent()).toMatch(/^[A-Z][a-z]+( [a-z]+)?$/);
+  expect(await page.getByTestId("result-category").first().textContent()).toMatch(/^[A-Z][a-z]+( [a-z]+)*$/);
   await expect(page.getByTestId("result-cards").first().locator(".mini")).toHaveCount(5);
   expect(await page.getByTestId("result-pot").count()).toBeGreaterThan(0);
   // Nobody still shows All-in or Folded once the hand is over.
