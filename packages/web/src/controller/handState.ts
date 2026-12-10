@@ -16,8 +16,8 @@ import type {
 export interface HandState {
   readonly view: PlayerView | null;
   /**
-   * The legal actions to show. The server sends none while paused, so the ones from the turn that was
-   * on when the game paused are kept (disabled) until the game resumes or the turn changes.
+   * The legal actions to show. The server keeps sending them while paused (CLB-92), so a phone opened
+   * during a pause shows them too; the ones kept from before are a fallback for the same turn.
    */
   readonly actions: readonly LegalActionView[];
   /** A rejection message from the server worth showing, or null. */

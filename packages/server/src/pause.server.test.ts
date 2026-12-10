@@ -217,7 +217,9 @@ describe("pause and resume over WebSockets (CLB-76)", () => {
       await p.client.until((cl) => cl.received.slice(seen[i]).some((m) => m.type === "playerView"));
       const v = p.client.last("playerView")!.view;
       expect(v.table).toEqual(t);
-      expect(v.legalActions).toEqual([]);
+      // Only the player to act has options, and they still see them while paused (CLB-92).
+      if (v.table.toAct === v.playerId) expect(v.legalActions).not.toEqual([]);
+      else expect(v.legalActions).toEqual([]);
     }
     expect(spectator.client.last("playerView")!.view).toMatchObject({ busted: true, table: { paused: true } });
 

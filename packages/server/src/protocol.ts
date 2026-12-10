@@ -361,7 +361,10 @@ export interface PlayerView {
   readonly playerId: string;
   /** This player's two hole cards, or null if they were not dealt into this hand. */
   readonly hole: readonly CardView[] | null;
-  /** Empty unless it is this player's turn, and empty while the game is paused (CLB-76). */
+  /**
+   * Empty unless it is this player's turn. Still sent while the game is paused (CLB-92) so the phone
+   * can show the buttons disabled; acting then gets `PAUSED` (CLB-76).
+   */
   readonly legalActions: readonly LegalActionView[];
   /**
    * True if this player has no chips and is not dealt into hands: they watch as a spectator (CLB-62).

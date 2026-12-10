@@ -137,3 +137,33 @@ test("two phones play a hand: cards, legal buttons, a raise with the amount cont
   await expect(next.getByTestId("hand-error")).toHaveCount(0);
   expect(table.tableView?.view.handNumber).toBeGreaterThanOrEqual(1);
 });
+
+test("a phone reopened during a pause on its own turn shows disabled buttons and the Paused label (CLB-92)", async ({ browser }) => {
+  const table = await ScriptedTable.create(undefined, ownNetwork());
+  await table.settings({ startingStack: 1000, turnTimerSeconds: 30 });
+  const ada = await openPhone(browser, table.roomCode, "Ada");
+  const bob = await openPhone(browser, table.roomCode, "Bob");
+  await table.start();
+  const sees = async (page: Page) => (await page.getByTestId("turn").innerText()).includes("Your turn");
+  await expect.poll(async () => (await sees(ada)) !== (await sees(bob))).toBe(true);
+  const actor = (await sees(ada)) ? ada : bob;
+  await expect(actor.getByTestId("act-fold")).toBeEnabled();
+
+  await table.pause();
+  await expect(actor.getByTestId("paused-label")).toHaveText("Paused");
+
+  // Close and reopen the page while the game is still paused: it gets its seat back, same as before.
+  await actor.reload();
+  await expect(actor.getByTestId("hand")).toBeVisible();
+  await expect(actor.getByTestId("turn")).toContainText("Your turn");
+  await expect(actor.getByTestId("paused-label")).toHaveText("Paused");
+  await expect(actor.getByTestId("act-fold")).toBeDisabled();
+  await expect(actor.getByTestId("act-call")).toBeDisabled();
+  await expect(actor.getByTestId("act-raise")).toBeDisabled();
+  await expect(actor.getByTestId("amount-range")).toBeDisabled();
+  await expect(actor.getByTestId("countdown")).toHaveCount(0);
+
+  await table.resume();
+  await expect(actor.getByTestId("paused-label")).toHaveCount(0);
+  await expect(actor.getByTestId("act-fold")).toBeEnabled();
+});
