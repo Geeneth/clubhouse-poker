@@ -6,7 +6,11 @@
     "node": ">=22"
   },
   "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "pnpm --filter @clubhouse/web build",
+    "start": "pnpm --filter @clubhouse/server start",
     "test": "vitest run",
+    "test:e2e": "pnpm --filter @clubhouse/e2e test:e2e",
     "typecheck": "pnpm -r typecheck"
   },
   "devDependencies": {

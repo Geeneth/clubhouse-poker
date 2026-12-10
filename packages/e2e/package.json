@@ -1,0 +1,17 @@
+{
+  "name": "@clubhouse/e2e",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:e2e": "playwright test",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@clubhouse/engine": "workspace:*",
+    "@clubhouse/server": "workspace:*",
+    "@playwright/test": "^1.55.0",
+    "@types/ws": "^8.5.0",
+    "ws": "^8.18.0"
+  }
+}
