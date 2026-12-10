@@ -334,3 +334,19 @@ input:focus-visible {
     grid-column: 1 / -1;
   }
 }
+
+/* During a hand the phone needs its height for cards and buttons: the logo and title shrink to a small header. */
+.brand-page--phone:has(.hand) {
+  justify-content: flex-start;
+  gap: 0.75rem;
+  padding-top: 0.75rem;
+}
+
+.brand-page--phone:has(.hand) .brand-logo {
+  width: 2.5rem;
+  filter: none;
+}
+
+.brand-page--phone:has(.hand) h1 {
+  font-size: 1rem;
+}
