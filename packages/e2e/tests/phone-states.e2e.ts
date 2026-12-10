@@ -4,8 +4,10 @@
 import { mkdirSync } from "node:fs";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { ScriptedTable, ownNetwork } from "../helpers/client";
+import { startSeededServer } from "../helpers/seeded-server";
 
 const screenshots = "screenshots";
+const BUSTED_SEED = 7;
 mkdirSync(screenshots, { recursive: true });
 
 interface TestWindow {
@@ -13,7 +15,7 @@ interface TestWindow {
   __blockSockets: boolean;
 }
 
-async function openPhone(browser: Browser, code: string, nickname: string): Promise<Page> {
+async function openPhone(browser: Browser, code: string, nickname: string, base = ""): Promise<Page> {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, extraHTTPHeaders: ownNetwork() });
   const page = await context.newPage();
   // Keep every WebSocket the page opens, and let a test make new ones fail (a dead network).
@@ -29,7 +31,7 @@ async function openPhone(browser: Browser, code: string, nickname: string): Prom
       }
     };
   });
-  await page.goto(`/play/?code=${code}`);
+  await page.goto(`${base}/play/?code=${code}`);
   await page.getByTestId("join-nickname").fill(nickname);
   await page.getByTestId("join").click();
   await expect(page.getByTestId("my-name")).toHaveText(nickname);
@@ -120,9 +122,11 @@ test("folded and all-in each have their own screen, and every hand ends with who
 });
 
 test("busted: 'You're out', a rebuy, the table without hole cards, then back in from the next hand", async ({ browser }) => {
-  const table = await ScriptedTable.create(undefined, ownNetwork());
+  // A fixed deal (the server's seeded shuffle), so the shove-call-fold hands always play out the same way.
+  const server = await startSeededServer(BUSTED_SEED);
+  const table = await ScriptedTable.create(server.url, ownNetwork());
   await table.settings({ startingStack: 500, turnTimerSeconds: 60 });
-  const pages = [await openPhone(browser, table.roomCode, "Ada"), await openPhone(browser, table.roomCode, "Bob"), await openPhone(browser, table.roomCode, "Cy")];
+  const pages = [await openPhone(browser, table.roomCode, "Ada", server.url), await openPhone(browser, table.roomCode, "Bob", server.url), await openPhone(browser, table.roomCode, "Cy", server.url)];
   await table.start();
 
   // Shove, call and fold every hand until someone busts (a chopped pot just means another hand).
@@ -171,6 +175,7 @@ test("busted: 'You're out', a rebuy, the table without hole cards, then back in 
   expect(stack).toBeGreaterThan(480);
   expect(stack).toBeLessThanOrEqual(500);
   table.close();
+  await server.close();
 });
 
 test("a dropped connection shows a banner, reconnects on its own and comes back to the current state", async ({ browser }) => {

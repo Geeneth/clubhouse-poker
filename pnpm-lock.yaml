@@ -181,6 +181,9 @@ importers:
 
   packages/e2e:
     devDependencies:
+      '@clubhouse/engine':
+        specifier: workspace:*
+        version: link:../engine
       '@clubhouse/server':
         specifier: workspace:*
         version: link:../server

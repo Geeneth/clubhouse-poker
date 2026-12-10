@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import type { LegalActionView, PlayerAction } from "@clubhouse/server/protocol";
 import { ScriptedPhone } from "../helpers/client";
+import { startSeededServer, type SeededServer } from "../helpers/seeded-server";
 
 const screenshots = "screenshots";
 mkdirSync(screenshots, { recursive: true });
@@ -21,7 +22,7 @@ const NAMES = [
 ];
 
 /** A table page (the host) that creates a room, with `names` joining from scripted phones. */
-async function setUp(browser: Browser, names: string[], opts: { skewMs?: number; stack?: number } = {}) {
+async function setUp(browser: Browser, names: string[], opts: { skewMs?: number; stack?: number; server?: SeededServer } = {}) {
   const n = nextNetwork++ + 50 + (process.pid % 100) * 100;
   const context = await browser.newContext({
     viewport: { width: 1920, height: 1080 },
@@ -47,11 +48,11 @@ async function setUp(browser: Browser, names: string[], opts: { skewMs?: number;
       Date.now = () => real() + skew;
     }, opts.skewMs);
   }
-  await page.goto("/");
+  await page.goto(opts.server ? `${opts.server.url}/` : "/");
   await page.getByTestId("create-room").click();
   const code = ((await page.getByTestId("room-code").textContent()) ?? "").trim();
   const phones: ScriptedPhone[] = [];
-  for (const name of names) phones.push(await ScriptedPhone.join(code, name));
+  for (const name of names) phones.push(opts.server ? await ScriptedPhone.join(code, name, opts.server.url) : await ScriptedPhone.join(code, name));
   // The scripted table drives pause/resume as the host would (the page keeps its own host token).
   await expect(page.getByTestId("player")).toHaveCount(names.length);
   if (opts.stack) {
@@ -115,6 +116,7 @@ const text = async (page: Page, id: string) => ((await page.getByTestId(id).text
 
 /** No two seats overlap, the centre stays clear of them, and nothing needs sideways scrolling. */
 async function expectNoOverlap(page: Page, seats: number) {
+  await settled(page);
   const boxes = await page.getByTestId("seat").evaluateAll((els) =>
     els.map((el) => {
       const r = el.getBoundingClientRect();
@@ -312,7 +314,7 @@ test("3 players: a showdown result stays on the table until the next hand, and t
   await expect(result).toBeVisible();
   await expect(result).toHaveAttribute("data-ended-by", "showdown");
   await expect(page.getByTestId("result-hand").first()).toBeVisible();
-  expect(await page.getByTestId("result-category").first().textContent()).toMatch(/^[A-Z][a-z]+( [a-z]+)?$/);
+  expect(await page.getByTestId("result-category").first().textContent()).toMatch(/^[A-Z][a-z]+( [a-z]+)*$/);
   await expect(page.getByTestId("result-cards").first().locator(".mini")).toHaveCount(5);
   expect(await page.getByTestId("result-pot").count()).toBeGreaterThan(0);
   // Nobody still shows All-in or Folded once the hand is over.
@@ -364,8 +366,17 @@ const LONG_NAMES = [
   "iiiiiiiiiiiiiiiiiiii",
 ];
 
+/** Let the table finish refitting after a resize or a font load (fits run on the next frames), before measuring. */
+async function settled(page: Page) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r));
+  });
+}
+
 /** Every fit-to-width name is either whole, or already at the readable minimum with an ellipsis; none spills out of its box. */
 async function expectNamesFit(page: Page, testid: string, containerSelector: string) {
+  await settled(page);
   const items = await page.getByTestId(testid).evaluateAll((els, sel) =>
     els.map((el) => {
       const r = el.getBoundingClientRect();
@@ -387,6 +398,7 @@ async function expectNamesFit(page: Page, testid: string, containerSelector: str
 
 /** Result lines and seats don't overlap each other, and the result stays within the felt's middle column. */
 async function expectResultClear(page: Page) {
+  await settled(page);
   const result = (await page.getByTestId("hand-result").boundingBox())!;
   const seats = await page.getByTestId("seat").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
   for (const s of seats) {
@@ -400,11 +412,33 @@ async function expectResultClear(page: Page) {
       expect(a.bottom <= b.top + 1 || b.bottom <= a.top + 1, `result rows ${i} and ${j} overlap`).toBe(true);
     }
   }
+  // The result sits inside the felt's middle (between the top and bottom seats), one line per hand, and doesn't scroll.
+  const middle = (await page.locator(".middle").boundingBox())!;
+  expect(result.x >= middle.x - 1 && result.x + result.width <= middle.x + middle.width + 1, "result is within the middle's width").toBe(true);
+  expect(result.y >= middle.y - 1 && result.y + result.height <= middle.y + middle.height + 1, "result is within the middle's height").toBe(true);
+  const inside = await page.getByTestId("hand-result").evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return {
+      noScroll: el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1,
+      rowsInside: Array.from(el.querySelectorAll('[data-testid="result-hand"]')).every((r) => {
+        const b = r.getBoundingClientRect();
+        return b.top >= box.top - 1 && b.bottom <= box.bottom + 1 && b.left >= box.left - 1 && b.right <= box.right + 1 && b.height < 32;
+      }),
+    };
+  });
+  expect(inside.noScroll, "the result doesn't scroll or overflow").toBe(true);
+  expect(inside.rowsInside, "each hand is one line inside the result's border").toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight)).toBe(true);
 }
 
+/** The seed for the 8-player long-names deal: hand 1 is an 8-hand showdown with one winner and lots of wide "10" cards. */
+const EIGHT_HAND_SEED = 212;
+
 test("8 players with 20-character names: names shrink then cut off, nothing overlaps on seats and on the result", async ({ browser }) => {
-  const { page, context, phones } = await setUp(browser, LONG_NAMES, { stack: 1000 });
+  // A fixed deal (the server's seeded shuffle), so hand 1 is always the same 8-hand showdown with one winner.
+  const server = await startSeededServer(EIGHT_HAND_SEED);
+  const { page, context, phones } = await setUp(browser, LONG_NAMES, { stack: 1000, server });
+  try {
   const observer = phones[0]!;
   const view = () => observer.playerView!.view.table;
   await observer.waitFor(() => observer.playerView !== null, "hand 1");
@@ -423,7 +457,8 @@ test("8 players with 20-character names: names shrink then cut off, nothing over
   const allIn: Policy = (_phone, legal) => (find(legal, "allIn") ? { type: "allIn" } : find(legal, "call") ? { type: "call" } : { type: "check" });
   await drive(phones, allIn, () => view().handNumber === 1 && view().stage === "complete", observer);
   await expect(page.getByTestId("hand-result")).toBeVisible();
-  expect(await page.getByTestId("result-hand").count()).toBeGreaterThan(1);
+  await expect(page.getByTestId("result-hand")).toHaveCount(8);
+  await expect(page.getByTestId("result-pot")).toHaveCount(1);
   for (const size of [{ width: 1920, height: 1080 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(size);
     await expectNamesFit(page, "seat-name", '[data-testid="seat"]');
@@ -433,7 +468,10 @@ test("8 players with 20-character names: names shrink then cut off, nothing over
     await expectResultClear(page);
     await page.screenshot({ path: `${screenshots}/game-${size.width === 1920 ? 14 : 15}-long-names-result-${size.width}x${size.height}.png` });
   }
-  await context.close();
+  } finally {
+    await context.close();
+    await server.close();
+  }
 });
 
 const standingRows = async (page: Page) =>
@@ -446,28 +484,35 @@ const standingRows = async (page: Page) =>
     })),
   );
 
+/** A seed for which the all-in-every-hand game between two players ends after only a few hands. */
+const WINNER_SEED = 1;
+
 test("a game played to a winner shows the winner and the final standings", async ({ browser }) => {
-  test.setTimeout(120_000);
-  const { page, context, phones } = await setUp(browser, ["Ada", "Bob"], { stack: 100 });
+  test.setTimeout(60_000);
+  // A short pause between hands and a fixed deal, so how long the game takes doesn't depend on luck or on waiting 4 s per hand.
+  const server = await startSeededServer(WINNER_SEED, { nextHandDelayMs: 150 });
+  const { page, context, phones } = await setUp(browser, ["Ada", "Bob"], { stack: 100, server });
+  try {
   const observer = phones[0]!;
   const view = () => observer.playerView!.view.table;
   await observer.waitFor(() => observer.playerView !== null, "hand 1");
 
   // All-in every hand; a busted player takes their one rebuy, until one player holds every chip.
   const allIn: Policy = (_phone, legal) => (find(legal, "allIn") ? { type: "allIn" } : find(legal, "call") ? { type: "call" } : { type: "check" });
-  for (let step = 0; step < 400 && phones[0]!.gameOver === null; step++) {
-    if (view().waitingForRebuy) {
-      const busted = phones.find((p) => p.playerView!.view.canRebuy);
-      if (busted) {
-        await busted.rebuy();
-        continue;
-      }
-    }
+  for (let hands = 0; hands < 60 && observer.gameOver === null; hands++) {
+    // Play this hand until it is over. Its result stays up until the next hand is dealt, so "complete" is the end.
     const handNumber = view().handNumber;
-    await drive(phones, allIn, () => phones[0]!.gameOver !== null || view().handNumber !== handNumber || view().stage === "complete" || view().waitingForRebuy, observer);
-    await new Promise((r) => setTimeout(r, 50));
+    await drive(phones, allIn, () => observer.gameOver !== null || view().handNumber !== handNumber || view().stage === "complete" || view().waitingForRebuy, observer);
+    // Then wait for what really comes next: a rebuy to take, the night ending, or the next hand being dealt.
+    await observer.waitFor(() => observer.gameOver !== null || view().waitingForRebuy || (view().handNumber !== handNumber && view().stage !== "complete"), `what follows hand ${handNumber}`);
+    const busted = view().waitingForRebuy ? phones.find((p) => p.playerView!.view.canRebuy) : undefined;
+    if (busted && observer.gameOver === null) {
+      await busted.rebuy();
+      // The rebuy deals the next hand; wait until the observer's view shows it, or it would see the old result again.
+      await observer.waitFor(() => observer.gameOver !== null || (view().handNumber !== handNumber && view().stage !== "complete"), "the next hand after the rebuy");
+    }
   }
-  await observer.waitFor(() => observer.gameOver !== null, "the night to end", 30_000);
+  await observer.waitFor(() => observer.gameOver !== null, "the night to end");
   const over = observer.gameOver!;
   expect(over.reason).toBe("winner");
 
@@ -483,7 +528,10 @@ test("a game played to a winner shows the winner and the final standings", async
   await page.screenshot({ path: `${screenshots}/game-16-game-over-winner-1920x1080.png` });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.screenshot({ path: `${screenshots}/game-17-game-over-winner-1440x900.png` });
-  await context.close();
+  } finally {
+    await context.close();
+    await server.close();
+  }
 });
 
 test("the host ending the night shows that, with kicked players marked in the standings", async ({ browser }) => {

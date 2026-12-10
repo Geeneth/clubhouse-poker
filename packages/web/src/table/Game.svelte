@@ -204,19 +204,21 @@
             <span class="badge badge-{badge}" data-testid="badge-{badge}">{badge}</span>
           {/each}
         </div>
-        <div class="seat-chips"><span data-testid="seat-stack">{player.stack}</span></div>
+        <div class="seat-chips">
+          <span data-testid="seat-stack">{player.stack}</span>
+          <div class="seat-actions">
+            {#if sameTarget(armed, kickTarget(player.id))}
+              <button type="button" class="hc-btn hc-danger hc-small" data-testid="kick-confirm" onclick={() => press(kickTarget(player.id))}>Tap again to kick</button>
+              <button type="button" class="hc-btn hc-small" data-testid="cancel-confirm" onclick={cancelArmed}>Cancel</button>
+            {:else}
+              <button type="button" class="hc-btn hc-small" data-testid="kick" onclick={() => press(kickTarget(player.id))} disabled={!connected}>Kick</button>
+            {/if}
+          </div>
+        </div>
         <div class="seat-meta">
           {#if player.bet > 0}<span class="bet" data-testid="seat-bet">Bet {player.bet}</span>{/if}
           {#if status}<span class="status" data-testid="seat-status">{status}</span>{/if}
           {#if !player.connected}<span class="away-mark" data-testid="seat-away">Disconnected</span>{/if}
-        </div>
-        <div class="seat-actions">
-          {#if sameTarget(armed, kickTarget(player.id))}
-            <button type="button" class="hc-btn hc-danger hc-small" data-testid="kick-confirm" onclick={() => press(kickTarget(player.id))}>Tap again to kick</button>
-            <button type="button" class="hc-btn hc-small" data-testid="cancel-confirm" onclick={cancelArmed}>Cancel</button>
-          {:else}
-            <button type="button" class="hc-btn hc-small" data-testid="kick" onclick={() => press(kickTarget(player.id))} disabled={!connected}>Kick</button>
-          {/if}
         </div>
         {#if turn}
           <div class="turn-timer" data-testid="turn-timer" data-frozen={view.paused}>
@@ -327,11 +329,11 @@
     left: 50%;
     top: 50%;
     transform: translate(-50%, -50%);
-    width: 38%;
+    width: 42%;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 0.5rem;
+    gap: 0.3rem;
   }
   .board {
     list-style: none;
@@ -359,7 +361,8 @@
   }
   .pot-total {
     margin: 0;
-    font-size: 2rem;
+    font-size: 1.75rem;
+    line-height: 1.2;
   }
   .pot-total strong {
     color: var(--pink);
@@ -379,15 +382,15 @@
   }
   .result {
     width: 100%;
-    padding: 0.5rem 0.75rem;
+    padding: 0.35rem 0.6rem;
     background: rgb(27 11 48 / 85%);
     border: 2px solid var(--pink);
     border-radius: 0.75rem;
-    font-size: 1.05rem;
+    font-size: 1rem;
     text-align: center;
   }
   .result p {
-    margin: 0.1rem 0;
+    margin: 0;
   }
   .result-pot {
     display: flex;
@@ -399,26 +402,30 @@
     flex: none;
   }
   .result-headline {
-    margin: 0 0 0.25rem;
-    font-size: 1.4rem;
+    margin: 0 0 0.1rem;
+    font-size: 1.3rem;
     color: var(--pink);
   }
   .result-hand {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    align-items: baseline;
-    gap: 0.1rem 0.6rem;
+    /* One line per hand, however many hands there are: name (shrinks), hand name, five small cards. */
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 0 0.6rem;
+    line-height: 1.5;
   }
   .result-hand :global(.result-name) {
     font-weight: 700;
+    text-align: left;
   }
   .result-cards {
     display: inline-flex;
-    gap: 0.25rem;
+    gap: 0.2rem;
   }
   .mini {
-    padding: 0 0.3rem;
+    padding: 0 0.25rem;
+    font-size: 0.9rem;
+    white-space: nowrap;
     background: var(--cream);
     color: #1b0b30;
     border-radius: 0.25rem;
@@ -476,6 +483,12 @@
     background: var(--pink);
   }
   .seat-chips {
+    /* The Kick button sits beside the chips, not on a row of its own, to keep a seat short. */
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.2rem 0.4rem;
     font-size: 1.5rem;
     font-weight: 800;
     color: var(--cream);
