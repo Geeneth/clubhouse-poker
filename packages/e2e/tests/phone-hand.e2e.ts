@@ -71,6 +71,18 @@ test("two phones play a hand: cards, legal buttons, a raise with the amount cont
   await actor.screenshot({ path: `${screenshots}/phone-hand-1-turn-390x844.png` });
   await expectFits(actor);
   await expectFits(waiter);
+  // Each phone shows its own nickname at the top of the hand screen, above the cards.
+  for (const [page, name] of [[ada, "Ada"], [bob, "Bob"]] as const) {
+    await expect(page.getByTestId("phone-name-text")).toHaveText(name);
+    const nameBox = (await page.getByTestId("phone-name").boundingBox())!;
+    const cardsBox = (await page.getByTestId("hole-cards").boundingBox())!;
+    expect(nameBox.y + nameBox.height).toBeLessThanOrEqual(cardsBox.y);
+  }
+  // It stays after a reload (the phone gets its seat back).
+  await waiter.reload();
+  await expect(waiter.getByTestId("hand")).toBeVisible();
+  await expect(waiter.getByTestId("phone-name-text")).toHaveText(waiter === ada ? "Ada" : "Bob");
+  await expectFits(waiter);
 
   // The amount control is labelled "Raise to", starts at the minimum and can't leave the legal range.
   await expect(actor.getByTestId("sizer")).toContainText("Raise to");

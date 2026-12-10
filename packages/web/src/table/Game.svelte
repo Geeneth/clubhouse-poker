@@ -2,7 +2,7 @@
   // The live game on the shared screen. It shows what the server's table view says and decides nothing.
   // Hole cards are never in a table view, so none can be drawn here (they appear only at showdown).
   import { onMount } from "svelte";
-  import FitText from "./FitText.svelte";
+  import FitText from "../lib/FitText.svelte";
   import type { HandResultView, TableView } from "@clubhouse/server/protocol";
   import type { ServerClock } from "../lib/clock";
   import { CONFIRM_MS, END_NIGHT, kickTarget, pauseLabel, sameTarget, stillValid, tap, type Armed } from "./hostControls";
