@@ -10,6 +10,7 @@ import { clientIp } from "./client-ip";
 import { JoinLimiter } from "./join-limit";
 import {
   HEALTH_PATH,
+  HEALTHZ_PATH,
   JOIN_RATE_LIMITED_CLOSE_CODE,
   KICKED_CLOSE_CODE,
   REPLACED_CLOSE_CODE,
@@ -764,7 +765,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
 
   const http = createServer((req: IncomingMessage, res: ServerResponse) => {
     const path = (req.url ?? "").split("?")[0];
-    if (req.method === "GET" && path === HEALTH_PATH) {
+    if (req.method === "GET" && (path === HEALTH_PATH || path === HEALTHZ_PATH)) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ status: "ok" }));
       return;

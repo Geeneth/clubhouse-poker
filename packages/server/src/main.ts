@@ -14,6 +14,7 @@ const staticDir = resolve(process.env.STATIC_DIR || builtWeb);
 const server = await startServer({
   staticDir: existsSync(staticDir) ? staticDir : undefined,
   port: portFromEnv(process.env.PORT),
+  host: "0.0.0.0", // all interfaces, as Render requires
   trustProxy: trustProxyFromEnv(process.env),
   proxyHops: proxyHopsFromEnv(process.env),
 });

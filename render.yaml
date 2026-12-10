@@ -1,0 +1,17 @@
+# Render blueprint (CLB-93): one web service serves the table (/), the phone page (/play/) and /ws.
+# Steps to deploy: docs/deploy.md
+services:
+  - type: web
+    name: clubhouse-poker
+    runtime: node
+    plan: free
+    branch: main
+    autoDeploy: true
+    buildCommand: pnpm install --frozen-lockfile && pnpm build
+    startCommand: pnpm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: TRUST_PROXY
+        value: "true"
