@@ -340,8 +340,9 @@
   }
   .my-name {
     width: min(100%, 24rem);
-    margin: 0 0 0.4rem;
+    margin: 0 0 0.2rem;
     font-size: 1.1rem;
+    line-height: 1.3;
     font-weight: 700;
     color: var(--pink);
     text-align: center;

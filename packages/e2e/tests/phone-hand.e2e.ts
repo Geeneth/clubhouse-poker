@@ -71,6 +71,12 @@ test("two phones play a hand: cards, legal buttons, a raise with the amount cont
   await actor.screenshot({ path: `${screenshots}/phone-hand-1-turn-390x844.png` });
   await expectFits(actor);
   await expectFits(waiter);
+  // Every action button is fully in view on the 844px-high screen.
+  for (const id of ["act-fold", "act-call", "act-allIn"]) {
+    const box = await actor.getByTestId(id).boundingBox();
+    expect(box, `${id} is shown`).not.toBeNull();
+    expect(box!.y + box!.height, `${id} bottom edge`).toBeLessThanOrEqual(844);
+  }
   // Each phone shows its own nickname at the top of the hand screen, above the cards.
   for (const [page, name] of [[ada, "Ada"], [bob, "Bob"]] as const) {
     await expect(page.getByTestId("phone-name-text")).toHaveText(name);
