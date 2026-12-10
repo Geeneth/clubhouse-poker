@@ -32,6 +32,8 @@ packages/server/           game server: authoritative state, WebSockets (ws)
 packages/web/              Svelte 5 + Vite app: table screen (/) and phone controller (/play/)
 packages/e2e/              Playwright browser tests, with scripted table and phone bots
 assets/                    brand assets (logo)
+render.yaml                the Render blueprint (one web service, deploys from main)
+docs/deploy.md             how to create and check the Render service
 ```
 
 ## Commands
@@ -40,7 +42,7 @@ Requires Node 22+ and pnpm.
 
 ```
 pnpm install      install dependencies
-pnpm test         run all tests (every package and tests/locked)
+pnpm test         run all tests (every package and tests/locked; it runs a build first)
 pnpm typecheck    typecheck every package
 pnpm dev          run the game server and Vite together (/ws is proxied to the server)
 pnpm build        build the web app
@@ -49,3 +51,7 @@ pnpm test:e2e     run the Playwright browser tests
 ```
 
 Before the first `pnpm test:e2e` on a machine, install the browser: `pnpm --filter @clubhouse/e2e exec playwright install chromium`.
+
+## Deploying
+
+The game runs on Render as one web service (see `render.yaml` and `docs/deploy.md`). The server listens on `0.0.0.0` and the `PORT` Render gives it. `/healthz` is Render's health check: it must never return any game data.
