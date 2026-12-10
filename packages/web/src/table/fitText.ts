@@ -34,12 +34,19 @@ export function fit(node: HTMLElement, options: FitOptions) {
   const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(refit);
   observer?.observe(node);
   if (node.parentElement) observer?.observe(node.parentElement);
+  // A web font that arrives after the first fit changes the text's width without changing any box, so refit then too.
+  let gone = false;
+  const fonts = typeof document === "undefined" ? undefined : document.fonts;
+  fonts?.ready.then(() => !gone && refit());
+  fonts?.addEventListener?.("loadingdone", refit);
   return {
     update(next: FitOptions) {
       min = next.min;
       refit();
     },
     destroy() {
+      gone = true;
+      fonts?.removeEventListener?.("loadingdone", refit);
       observer?.disconnect();
     },
   };

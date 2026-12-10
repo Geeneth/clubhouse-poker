@@ -8,6 +8,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "devDependencies": {
+    "@clubhouse/engine": "workspace:*",
     "@clubhouse/server": "workspace:*",
     "@playwright/test": "^1.55.0",
     "@types/ws": "^8.5.0",
