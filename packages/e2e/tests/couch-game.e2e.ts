@@ -121,12 +121,12 @@ async function theirTurn(table: Page, phones: Phone[]): Promise<Phone> {
   return phone;
 }
 
-/** Raise (or bet) everything with the amount control's All-in shortcut, or tap All-in when that's all there is. */
+/** Raise (or bet) everything by sliding to the top (all-in), or tap All-in when that's all there is. */
 async function shove(phone: Phone) {
   const page = phone.page;
   await expect(page.getByTestId("actions")).toBeVisible();
-  if (await page.getByTestId("quick-allIn").count()) {
-    await page.getByTestId("quick-allIn").click();
+  if (await page.getByTestId("amount-range").count()) {
+    await page.getByTestId("amount-range").press("End");
     await page.getByTestId((await page.getByTestId("act-raise").count()) ? "act-raise" : "act-bet").click();
   } else {
     await page.getByTestId("act-allIn").click();
@@ -203,12 +203,11 @@ test("a whole couch night: three phones and the table, by clicks only", async ({
   // 4. Hand 1: a raise with the slider, a fold and a call, then checks to the showdown.
   const opener = await theirTurn(table, phones);
   const slider = opener.page.getByTestId("amount-range");
-  const min = Number(await slider.getAttribute("min"));
-  const max = Number(await slider.getAttribute("max"));
-  const raiseTo = Math.min(min + 6, max);
+  const min = Number(await slider.getAttribute("data-amount"));
+  await slider.fill("3");
+  const raiseTo = Number(await slider.getAttribute("data-amount"));
   expect(raiseTo).toBeGreaterThan(min);
-  await slider.fill(String(raiseTo));
-  await expect(opener.page.getByTestId("amount-label")).toHaveText(String(raiseTo));
+  await expect(opener.page.getByTestId("act-raise")).toHaveText(`Raise to ${raiseTo}`);
   await opener.page.getByTestId("act-raise").click();
   await expect(table.getByTestId("seat").filter({ hasText: opener.name }).getByTestId("seat-bet")).toHaveText(`Bet ${raiseTo}`);
   await expectChips(table, total);

@@ -350,6 +350,11 @@ input:focus-visible {
   height: 100dvh;
 }
 
+/* Your own turn: 14px between every piece, the header included (CLB-101). */
+.brand-page--compact:has(> .hand[data-footer="myTurn"]) {
+  gap: 14px;
+}
+
 .brand-page--compact > * {
   flex-shrink: 0;
   width: 100%;

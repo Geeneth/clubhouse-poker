@@ -224,7 +224,8 @@ test("paused, all-in and folded screens use the same header, cards and boxes", a
   await expect(waiter.getByTestId("state-waiting")).toBeVisible();
 
   // All-in.
-  await shover.getByTestId("quick-allIn").click();
+  await shover.getByTestId("amount-range").press("End");
+  await expect(shover.getByTestId("act-raise")).toHaveText(/^All-in \d+$/);
   await shover.getByTestId("act-raise").click();
   await expect(shover.getByTestId("state-allin")).toContainText("You're all-in");
   await expect(shover.getByTestId("state-allin")).toContainText("Waiting for");
@@ -246,7 +247,7 @@ test("paused, all-in and folded screens use the same header, cards and boxes", a
 async function expectActionsOnScreen(page: Page, size: { width: number; height: number }) {
   expect(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight), "no scrolling down").toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "no scrolling sideways").toBe(true);
-  const buttons = page.locator('[data-testid^="act-"], [data-testid^="quick-"]');
+  const buttons = page.locator('[data-testid^="act-"], [data-testid="amount-range"]');
   expect(await buttons.count()).toBeGreaterThan(0);
   for (const b of await buttons.all()) {
     const r = (await b.boundingBox())!;

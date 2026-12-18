@@ -5,10 +5,14 @@
   import type { CardView } from "@clubhouse/server/protocol";
   import { cardIsRed, cardRank, SUIT_SYMBOLS } from "../table/gameState";
 
-  let { hole, dim = false }: { hole: readonly CardView[] | null; dim?: boolean } = $props();
+  let {
+    hole,
+    dim = false,
+    small = false,
+  }: { hole: readonly CardView[] | null; dim?: boolean; /** Your own turn (CLB-101): cards at most 140x196. */ small?: boolean } = $props();
 </script>
 
-<div class="cards" class:dim data-testid="hole-cards" aria-label="Your cards">
+<div class="cards" class:dim class:small data-testid="hole-cards" aria-label="Your cards">
   {#if hole}
     {#each hole as card}
       <span class="card" class:red={cardIsRed(card)} data-testid="hole-card"
@@ -49,6 +53,20 @@
     box-shadow: 0 10px 24px rgb(0 0 0 / 45%);
     font-weight: 700;
     line-height: 1;
+  }
+  /* Your own turn (CLB-101): each card at most 140x196, rank 44px and suit 80px at full size. */
+  .cards.small {
+    height: 196px;
+  }
+  .cards.small .card {
+    --cw: min(140px, calc((100cqw - 14px) / 2), calc(100cqh * 5 / 7));
+  }
+  .cards.small .rank {
+    font-size: calc(var(--cw) * 44 / 140);
+  }
+  .cards.small .suit {
+    font-size: calc(var(--cw) * 80 / 140);
+    margin-top: calc(var(--cw) * 0.04);
   }
   .card.red {
     color: #c2185b;
