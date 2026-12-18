@@ -7,6 +7,8 @@ import {
   applyView,
   clampAmount,
   emptyHand,
+  footerFor,
+  waitingText,
   quickAmounts,
   sizedAction,
   simpleButtons,
@@ -164,5 +166,50 @@ describe("buttons and amounts", () => {
   it("sends the turnId of the view with an action", () => {
     expect(actMessage(view({ legal }), { type: "raise", amount: 60 })).toEqual({ type: "act", action: { type: "raise", amount: 60 }, turnId: 3 });
     expect(actMessage(view({ turnId: null }), { type: "fold" })).toEqual({ type: "act", action: { type: "fold" } });
+  });
+});
+
+describe("footerFor (CLB-100 waiting screen)", () => {
+  const folded = (v: PlayerView, status: TablePlayerView["status"]): PlayerView => ({
+    ...v,
+    table: { ...v.table, players: v.table.players.map((p) => (p.id === "me" ? { ...p, status } : p)) },
+  });
+
+  it("is your turn with your actions when you're up", () => {
+    expect(footerFor(view({ legal }))).toEqual({ kind: "myTurn", turnName: "me", myBet: 10 });
+  });
+
+  it("waits for whoever has the turn, with your bet this round", () => {
+    const f = footerFor(view({ toAct: "you" }));
+    expect(f).toEqual({ kind: "waiting", turnName: "you", myBet: 10 });
+    expect(waitingText(f)).toEqual({ lead: "Waiting for ", name: "you" });
+  });
+
+  it("follows the turn as it moves", () => {
+    expect(footerFor(view({ toAct: "you" })).turnName).toBe("you");
+    expect(footerFor(view({ toAct: "me" })).kind).toBe("myTurn");
+  });
+
+  it("says just 'Waiting…' between turns", () => {
+    const f = footerFor(view({ toAct: null, turnId: null }));
+    expect(f.kind).toBe("waiting");
+    expect(waitingText(f)).toEqual({ lead: "Waiting…", name: null });
+  });
+
+  it("shows folded and all-in in place of the waiting box", () => {
+    expect(footerFor(folded(view({ toAct: "you" }), "folded")).kind).toBe("folded");
+    expect(footerFor(folded(view({ toAct: "you" }), "allIn")).kind).toBe("allIn");
+  });
+
+  it("shows paused over waiting, folded and all-in, but keeps your own turn (its buttons show the pause)", () => {
+    expect(footerFor(view({ toAct: "you", paused: true })).kind).toBe("paused");
+    expect(footerFor(folded(view({ toAct: "you", paused: true }), "folded")).kind).toBe("paused");
+    expect(footerFor(folded(view({ toAct: "you", paused: true }), "allIn")).kind).toBe("paused");
+    expect(footerFor(view({ legal, paused: true })).kind).toBe("myTurn");
+  });
+
+  it("has no bet for a player who isn't seated in the view", () => {
+    const v = view({ toAct: "you" });
+    expect(footerFor({ ...v, playerId: "ghost" }).myBet).toBe(0);
   });
 });
