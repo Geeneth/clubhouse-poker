@@ -241,3 +241,60 @@ test("paused, all-in and folded screens use the same header, cards and boxes", a
   await shoot(folder, "5-folded");
   table.close();
 });
+
+/** On your own turn every action button is on screen without scrolling. */
+async function expectActionsOnScreen(page: Page, size: { width: number; height: number }) {
+  expect(await page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight), "no scrolling down").toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), "no scrolling sideways").toBe(true);
+  const buttons = page.locator('[data-testid^="act-"], [data-testid^="quick-"]');
+  expect(await buttons.count()).toBeGreaterThan(0);
+  for (const b of await buttons.all()) {
+    const r = (await b.boundingBox())!;
+    const id = await b.getAttribute("data-testid");
+    expect(r, `${id} is shown`).not.toBeNull();
+    expect(r.y, `${id} top`).toBeGreaterThanOrEqual(0);
+    expect(r.y + r.height, `${id} bottom`).toBeLessThanOrEqual(size.height + 0.5);
+    expect(r.x + r.width, `${id} right`).toBeLessThanOrEqual(size.width + 0.5);
+  }
+  for (const id of ["phone-header", "hole-cards", "pot-bar", "my-chips-box", "to-call-box", "amount-range"]) {
+    const r = await box(page, id);
+    expect(r.y + r.height, `${id} bottom`).toBeLessThanOrEqual(size.height + 0.5);
+  }
+  // The cards keep their 5:7 shape even when they shrink.
+  for (const c of await page.getByTestId("hole-card").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON() as DOMRect))) {
+    expect(c.height / c.width).toBeCloseTo(1.4, 1);
+  }
+}
+
+test("your own turn fits a small phone: every action button is on screen at 375x667", async ({ browser }) => {
+  const table = await ScriptedTable.create(undefined, ownNetwork());
+  await table.settings({ startingStack: 1000, turnTimerSeconds: 60 });
+  const pages = [await openPhone(browser, table.roomCode, "Ada"), await openPhone(browser, table.roomCode, "Bob")];
+  await table.start();
+
+  const actor = await whoseTurn(pages);
+  await expect(actor.getByTestId("sizer")).toBeVisible();
+  for (const size of [SMALL, BIG]) {
+    await actor.setViewportSize(size);
+    await expectActionsOnScreen(actor, size);
+    await actor.screenshot({ path: `${screenshots}/phone-waiting-6-my-turn-${size.width}x${size.height}.png` });
+  }
+
+  // Paused on your turn adds a "Paused" line above the buttons; they still fit.
+  await table.pause();
+  await expect(actor.getByTestId("paused-label")).toBeVisible();
+  for (const size of [SMALL, BIG]) {
+    await actor.setViewportSize(size);
+    await expectActionsOnScreen(actor, size);
+    await actor.screenshot({ path: `${screenshots}/phone-waiting-7-my-turn-paused-${size.width}x${size.height}.png` });
+  }
+  await table.resume();
+
+  // After the call, the other player's turn (check / bet) fits too.
+  await actor.getByTestId("act-call").click();
+  await expect(actor.getByTestId("state-waiting")).toBeVisible();
+  const next = await whoseTurn(pages.filter((p) => p !== actor));
+  await next.setViewportSize(SMALL);
+  await expectActionsOnScreen(next, SMALL);
+  table.close();
+});

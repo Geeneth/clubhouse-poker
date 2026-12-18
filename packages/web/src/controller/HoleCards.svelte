@@ -26,7 +26,8 @@
     container-type: size;
     flex: 0 1 auto;
     height: calc((100cqw - 14px) / 2 * 7 / 5);
-    min-height: 7rem;
+    /* Hand.svelte lowers this on your own turn so the action buttons fit on short phones. */
+    min-height: var(--cards-min-height, 7rem);
     display: flex;
     justify-content: center;
     align-items: flex-start;

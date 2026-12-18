@@ -164,6 +164,12 @@
     flex-direction: column;
     gap: 20px;
   }
+  /* On your own turn the actions need the room: tighter gaps, and the cards may shrink further
+     (CLB-100: Fold / Call stay on screen at 375x667). */
+  .hand[data-footer="myTurn"] {
+    gap: 12px;
+    --cards-min-height: 4rem;
+  }
   .hand > :global(*) {
     flex-shrink: 0;
   }
