@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { TablePlayerView, TableView } from "@clubhouse/server/protocol";
 import type { HandResultView } from "@clubhouse/server/protocol";
-import { blindClock, categoryName, formatClock, potLabels, resultDisplay, seatBadges, seatFolded, seatPosition, statusText, totalPot, turnMsLeft } from "./gameState";
+import { blindClock, categoryName, formatClock, potLabels, resultDisplay, seatBadges, seatDisplay, seatFolded, seatPosition, statusText, totalPot, turnMsLeft } from "./gameState";
 
 function player(id: string, over: Partial<TablePlayerView> = {}): TablePlayerView {
   return { id, nickname: id, seat: 0, stack: 100, bet: 0, status: "active", connected: true, ...over };
@@ -93,6 +93,16 @@ describe("game view helpers", () => {
     const keys = new Set(Array.from({ length: 8 }, (_, i) => JSON.stringify(seatPosition(i, 8))));
     expect(keys.size).toBe(8);
   });
+
+  test("seat centres leave room for a full-size seat (a quarter of the height) at the top and bottom", () => {
+    for (let count = 2; count <= 8; count++) {
+      for (let i = 0; i < count; i++) {
+        const { y } = seatPosition(i, count);
+        expect(y).toBeGreaterThanOrEqual(13.5 - 1e-9);
+        expect(y).toBeLessThanOrEqual(86.5 + 1e-9);
+      }
+    }
+  });
 });
 
 const c = (rank: number, suit: "clubs" | "hearts" | "spades" | "diamonds") => ({ rank, suit });
@@ -132,5 +142,57 @@ describe("hand result display", () => {
     expect(d.headline).toBe("Bob won, everyone else folded");
     expect(d.hands).toEqual([]);
     expect(d.returned).toBeNull();
+  });
+});
+
+describe("seat display", () => {
+  const betting = { stage: "betting" } as const;
+  const complete = { stage: "complete" } as const;
+  const shownA = resultDisplay(
+    {
+      handNumber: 1, endedBy: "showdown", board: [], pots: [{ amount: 20, winners: [{ playerId: "a", amount: 20 }] }],
+      winners: [{ playerId: "a", amount: 20 }], returned: [],
+      revealed: [
+        { playerId: "a", hole: [c(14, "spades"), c(13, "hearts")], category: "two-pair", cards: [] },
+        { playerId: "b", hole: [c(2, "clubs"), c(3, "clubs")], category: "pair", cards: [] },
+      ],
+    },
+    names,
+  );
+
+  test("an active player shows two card backs and their stack", () => {
+    expect(seatDisplay(player("a", { stack: 740 }), betting, null)).toEqual({
+      cards: { kind: "backs" }, allInBanner: false, chips: { kind: "amount", amount: 740 }, muted: false, out: false,
+    });
+  });
+
+  test("folded: empty outlines and muted while the hand is played; still no cards once it is over", () => {
+    const folded = player("a", { status: "folded" });
+    expect(seatDisplay(folded, betting, null)).toMatchObject({ cards: { kind: "empty" }, muted: true, chips: { kind: "amount", amount: 100 } });
+    expect(seatDisplay(folded, complete, null)).toMatchObject({ cards: { kind: "empty" }, muted: false });
+  });
+
+  test("all in: the banner and 'All in' in the chips box, until the hand is over", () => {
+    const allIn = player("a", { status: "allIn", stack: 0, bet: 100 });
+    expect(seatDisplay(allIn, betting, null)).toMatchObject({ cards: { kind: "backs" }, allInBanner: true, chips: { kind: "label", text: "All in" } });
+    expect(seatDisplay(player("a", { status: "allIn", stack: 200, bet: 0 }), complete, null)).toMatchObject({ allInBanner: false, chips: { kind: "amount", amount: 200 } });
+  });
+
+  test("out: faded, no cards and 'Out' in the chips box, including an all-in player who lost everything", () => {
+    expect(seatDisplay(player("a", { status: "out", stack: 0 }), betting, null)).toEqual({
+      cards: { kind: "empty" }, allInBanner: false, chips: { kind: "label", text: "Out" }, muted: false, out: true,
+    });
+    expect(seatDisplay(player("a", { status: "allIn", stack: 0, bet: 0 }), complete, null)).toMatchObject({ out: true, chips: { kind: "label", text: "Out" } });
+  });
+
+  test("showdown: shown hands turn face up with the hand name in capitals; others don't", () => {
+    expect(seatDisplay(player("a"), complete, shownA).cards).toEqual({ kind: "faceUp", hole: [c(14, "spades"), c(13, "hearts")], handName: "TWO PAIR" });
+    expect(seatDisplay(player("b", { status: "allIn", stack: 0, bet: 0 }), complete, shownA)).toMatchObject({ cards: { kind: "faceUp", handName: "PAIR" }, out: true });
+    expect(seatDisplay(player("c", { status: "folded" }), complete, shownA).cards).toEqual({ kind: "empty" });
+  });
+
+  test("a win by folds shows no cards face up, even if the result carried some", () => {
+    const folds = { ...shownA, endedBy: "fold" as const };
+    expect(seatDisplay(player("a"), complete, folds).cards).toEqual({ kind: "backs" });
   });
 });
