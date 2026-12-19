@@ -1,5 +1,6 @@
 // The host's buttons on the table, as pure functions so they are unit tested without a browser.
-// Pause and resume act at once. Kick and End night need a second tap on the same button (no pop-ups).
+// Pause and resume act at once. End night needs a second tap on the same button (no pop-ups); a kick is
+// confirmed by opening the seat's panel first (see toggleSeat below).
 export type Armed = { readonly kind: "endNight" } | { readonly kind: "kick"; readonly playerId: string } | null;
 
 /** How long an armed button waits for its confirming tap before it goes back to normal. */
@@ -24,3 +25,13 @@ export function stillValid(armed: Armed, playerIds: readonly string[]): Armed {
 }
 
 export const pauseLabel = (paused: boolean): string => (paused ? "Resume" : "Pause");
+
+// The host's seat panel (CLB-103): clicking a seat opens its panel; only one is open at a time.
+export type OpenSeat = string | null;
+
+/** A click on a seat: opens its panel, or closes it if it was already open (another seat's panel closes). */
+export const toggleSeat = (open: OpenSeat, playerId: string): OpenSeat => (open === playerId ? null : playerId);
+
+/** Close the panel once its player has left the table. */
+export const seatStillThere = (open: OpenSeat, playerIds: readonly string[]): OpenSeat =>
+  open !== null && playerIds.includes(open) ? open : null;

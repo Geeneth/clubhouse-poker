@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { TablePlayerView, TableView } from "@clubhouse/server/protocol";
 import type { HandResultView } from "@clubhouse/server/protocol";
 import { BET_PILL, betRect, BOARD_CARD, formatChips, MIDDLE, OVAL, overlaps, seatLayout, seatRect, SEAT, sidePotLine, STAGE } from "./gameState";
+import { SEAT_PANEL, seatOptionsLabel, seatPanelRect } from "./gameState";
 import { blindClock, categoryName, formatClock, potLabels, resultDisplay, seatBadges, seatDisplay, seatFolded, statusText, totalPot, turnMsLeft } from "./gameState";
 
 function player(id: string, over: Partial<TablePlayerView> = {}): TablePlayerView {
@@ -280,5 +281,52 @@ describe("seat display", () => {
   test("a win by folds shows no cards face up, even if the result carried some", () => {
     const folds = { ...shownA, endedBy: "fold" as const };
     expect(seatDisplay(player("a"), complete, folds).cards).toEqual({ kind: "backs" });
+  });
+});
+
+describe("seat panel (CLB-103)", () => {
+  test("every seat's panel stays inside the table area, for 2 to 8 players", () => {
+    for (let count = 2; count <= 8; count++) {
+      for (const [i, s] of seatLayout(count).entries()) {
+        const r = seatPanelRect(s);
+        const where = `${count} players, seat ${i} (${s.side})`;
+        expect(r.x, where).toBeGreaterThanOrEqual(0);
+        expect(r.y, where).toBeGreaterThanOrEqual(0);
+        expect(r.x + r.width, where).toBeLessThanOrEqual(STAGE.width);
+        expect(r.y + r.height, where).toBeLessThanOrEqual(STAGE.height);
+        expect(r).toMatchObject({ width: SEAT_PANEL.width, height: SEAT_PANEL.height });
+      }
+    }
+  });
+
+  test("the panel sits just below top and side seats, and just above bottom seats (no room below them)", () => {
+    for (let count = 2; count <= 8; count++) {
+      for (const s of seatLayout(count)) {
+        const r = seatPanelRect(s);
+        const seat = seatRect(s);
+        expect(overlaps(r, seat)).toBe(false);
+        if (s.side === "bottom") {
+          expect(r.placement).toBe("above");
+          expect(r.y + r.height).toBe(seat.y - SEAT_PANEL.gap);
+        } else {
+          expect(r.placement).toBe("below");
+          expect(r.y).toBe(seat.y + seat.height + SEAT_PANEL.gap);
+        }
+        // Centred under (or over) its seat whenever that fits on screen.
+        expect(r.x + r.width / 2).toBeCloseTo(s.x);
+      }
+    }
+  });
+
+  test("a seat near an edge gets its panel slid back onto the screen", () => {
+    const edge = { x: 40, y: 500, side: "left" as const, bet: { x: 0, y: 0, anchor: "left" as const } };
+    expect(seatPanelRect(edge).x).toBe(SEAT_PANEL.margin);
+    const right = { ...edge, x: STAGE.width - 10, side: "right" as const };
+    const r = seatPanelRect(right);
+    expect(r.x + r.width).toBe(STAGE.width - SEAT_PANEL.margin);
+  });
+
+  test("the seat button is labelled 'Options for NAME'", () => {
+    expect(seatOptionsLabel("Ada")).toBe("Options for Ada");
   });
 });

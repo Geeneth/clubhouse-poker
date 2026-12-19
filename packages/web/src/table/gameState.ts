@@ -255,6 +255,25 @@ export function betRect(s: SeatSlot, width: number = BET_PILL.maxWidth): Rect {
   return { x: x - width, y: y - h / 2, width, height: h };
 }
 
+/** The host's seat panel (CLB-103): "Kick NAME" and "Cancel" on a small cream card. */
+export const SEAT_PANEL = { width: 360, height: 76, gap: 12, margin: 16 } as const;
+
+/**
+ * Where a seat's panel goes: just below the seat, or just above it when there is no room below (the
+ * bottom row), slid sideways if needed, so it always stays inside the table area.
+ */
+export function seatPanelRect(s: SeatSlot): Rect & { readonly placement: "below" | "above" } {
+  const { width, height, gap, margin } = SEAT_PANEL;
+  const below = s.y + SEAT.height / 2 + gap;
+  const fitsBelow = below + height <= STAGE.height - margin;
+  const y = fitsBelow ? below : Math.max(margin, s.y - SEAT.height / 2 - gap - height);
+  const x = Math.min(Math.max(margin, s.x - width / 2), STAGE.width - margin - width);
+  return { x, y, width, height, placement: fitsBelow ? "below" : "above" };
+}
+
+/** The seat button's accessible name: "Options for Ada". */
+export const seatOptionsLabel = (nickname: string): string => `Options for ${nickname}`;
+
 /** Whether two boxes overlap (touching edges don't count). */
 export const overlaps = (a: Rect, b: Rect): boolean =>
   a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
