@@ -683,7 +683,7 @@ test("the host clicks a seat for a Kick panel: keyboard, Cancel, Escape, clickin
       kickText: css('[data-testid="kick"]').color,
       cancel: document.querySelector('[data-testid="seat-panel-cancel"]')!.textContent!.trim(),
       openBorder: getComputedStyle(document.querySelector('.seat.selected [data-testid="seat-chips"]')!).borderTopColor,
-      otherBorders: [...document.querySelectorAll('.seat:not(.selected) [data-testid="seat-chips"]')].map((el) => getComputedStyle(el).borderTopColor),
+      otherBorders: Array.from(document.querySelectorAll('.seat:not(.selected) [data-testid="seat-chips"]')).map((el) => getComputedStyle(el).borderTopColor),
     };
   });
   expect(look).toMatchObject({ panel: "rgb(248, 244, 236)", kickBg: "rgb(194, 24, 91)", kickText: "rgb(255, 255, 255)", cancel: "Cancel", openBorder: "rgb(248, 244, 236)" });
