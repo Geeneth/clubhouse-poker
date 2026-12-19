@@ -1,21 +1,26 @@
 <script lang="ts">
-  // The in-hand phone screen: your cards, chips, whose turn it is and the legal actions the server sent.
+  // The in-hand phone screen (CLB-100 layout): your big cards, the gold pot bar, your chips and what you
+  // need to call, then at the bottom either your actions or a message (waiting for someone, paused, folded, all-in).
   import { onMount } from "svelte";
   import type { PlayerAction } from "@clubhouse/server/protocol";
   import type { ServerClock } from "../lib/clock";
   import HandResult from "./HandResult.svelte";
-  import { cardIsRed, cardRank, formatClock, SUIT_SYMBOLS, turnMsLeft } from "../table/gameState";
+  import HoleCards from "./HoleCards.svelte";
+  import PotBar from "./PotBar.svelte";
+  import StatBox from "./StatBox.svelte";
+  import { formatClock, turnMsLeft } from "../table/gameState";
   import {
     amountToCall,
     clampAmount,
+    footerFor,
     handMode,
     isMyTurn,
     me,
-    nameOf,
     potSize,
     quickAmounts,
     simpleButtons,
     sizedAction,
+    waitingText,
     type HandState,
   } from "./handState";
 
@@ -37,7 +42,6 @@
   const mine = $derived(me(view));
   const myTurn = $derived(isMyTurn(view));
   const paused = $derived(table.paused);
-  const turnName = $derived(nameOf(view, table.toAct));
   const buttons = $derived(simpleButtons(hand.actions));
   const sized = $derived(sizedAction(hand.actions));
   const timeLeft = (deadline: number) => {
@@ -60,159 +64,165 @@
   const quick = $derived(sized ? quickAmounts(view, sized) : []);
   const locked = $derived(paused || offline);
   const mode = $derived(handMode(view));
+  const footer = $derived(footerFor(view));
+  const waiting = $derived(waitingText(footer));
 </script>
 
-<section class="hand" data-testid="hand" data-paused={paused} data-mode={mode}>
-  {#if hand.result}<HandResult result={hand.result} />{/if}
+<section class="hand" data-testid="hand" data-paused={paused} data-mode={mode} data-footer={footer.kind}>
+  <HoleCards hole={view.hole} dim={mode === "folded"} />
 
-  {#if mode === "folded"}
-    <p class="state folded" data-testid="state-folded" role="status">
-      <strong>You folded</strong>
-      <span>Sit tight until the next hand.</span>
-    </p>
-  {:else if mode === "allIn"}
-    <p class="state allin" data-testid="state-allin" role="status">
-      <strong>You're all-in</strong>
-      <span>Nothing left to do but hope.</span>
-    </p>
-  {/if}
+  <PotBar amount={potSize(view)} />
 
-  <div class="cards" class:dim={mode === "folded"} data-testid="hole-cards" aria-label="Your cards">
-    {#if view.hole}
-      {#each view.hole as card}
-        <span class="card" class:red={cardIsRed(card)} data-testid="hole-card"><span>{cardRank(card)}</span><span>{SUIT_SYMBOLS[card.suit]}</span></span>
-      {/each}
-    {:else}
-      <p class="note" data-testid="no-cards">You're not in this hand.</p>
-    {/if}
+  <div class="boxes">
+    <StatBox label="Chips" value={mine?.stack ?? 0} testid="my-chips" />
+    <StatBox label="To Call" value={amountToCall(view)} testid="to-call" />
   </div>
 
-  <div class="stats">
-    <p>Chips <strong data-testid="my-chips">{mine?.stack ?? 0}</strong></p>
-    <p>Pot <strong data-testid="pot">{potSize(view)}</strong></p>
-    <p>To call <strong data-testid="to-call">{amountToCall(view)}</strong></p>
-  </div>
+  <div class="foot" data-testid="foot">
+    {#if hand.result}<HandResult result={hand.result} />{/if}
 
-  <p class="turn" class:mine={myTurn} data-testid="turn">
-    {#if myTurn}Your turn{:else if turnName}{turnName}'s turn{:else}Waiting…{/if}
-  </p>
-
-  {#if left !== null}
-    <p class="countdown" data-testid="countdown">{formatClock(left)}</p>
-  {/if}
-
-  {#if myTurn && (buttons.length > 0 || sized)}
-    <div class="actions" data-testid="actions">
-      {#if paused}<p class="paused" data-testid="paused-label">Paused</p>{/if}
-      {#if sized}
-        <div class="sizer" data-testid="sizer">
-          <label for="amount-range">{sized.label} <strong data-testid="amount-label">{amount}</strong></label>
-          <input
-            id="amount-range"
-            data-testid="amount-range"
-            type="range"
-            min={sized.min}
-            max={sized.max}
-            step="1"
-            value={amount}
-            disabled={locked}
-            oninput={(e) => (chosen = clampAmount(Number(e.currentTarget.value), sized.min, sized.max))}
-          />
-          <div class="quick">
-            {#each quick as q (q.id)}
-              <button type="button" data-testid="quick-{q.id}" disabled={locked} onclick={() => (chosen = q.amount)}>{q.label}</button>
+    {#if footer.kind === "myTurn"}
+      <p class="turn mine" data-testid="turn">Your turn</p>
+      {#if left !== null}
+        <p class="countdown" data-testid="countdown">{formatClock(left)}</p>
+      {/if}
+      {#if buttons.length > 0 || sized}
+        <div class="actions" data-testid="actions">
+          {#if paused}<p class="paused" data-testid="paused-label">Paused</p>{/if}
+          {#if sized}
+            <div class="sizer" data-testid="sizer">
+              <label for="amount-range">{sized.label} <strong data-testid="amount-label">{amount}</strong></label>
+              <input
+                id="amount-range"
+                data-testid="amount-range"
+                type="range"
+                min={sized.min}
+                max={sized.max}
+                step="1"
+                value={amount}
+                disabled={locked}
+                oninput={(e) => (chosen = clampAmount(Number(e.currentTarget.value), sized.min, sized.max))}
+              />
+              <div class="quick">
+                {#each quick as q (q.id)}
+                  <button type="button" data-testid="quick-{q.id}" disabled={locked} onclick={() => (chosen = q.amount)}>{q.label}</button>
+                {/each}
+              </div>
+              <button type="button" class="primary" data-testid="act-{sized.type}" disabled={locked} onclick={() => onAct({ type: sized.type, amount })}>
+                {sized.label} {amount}
+              </button>
+            </div>
+          {/if}
+          <div class="simple">
+            {#each buttons as b (b.kind)}
+              <button type="button" class="act-{b.kind}" data-testid="act-{b.kind}" disabled={locked} onclick={() => onAct(b.action)}>{b.label}</button>
             {/each}
           </div>
-          <button type="button" class="primary" data-testid="act-{sized.type}" disabled={locked} onclick={() => onAct({ type: sized.type, amount })}>
-            {sized.label} {amount}
-          </button>
         </div>
+      {:else if paused}
+        <p class="paused" data-testid="paused-label">Paused</p>
       {/if}
-      <div class="simple">
-        {#each buttons as b (b.kind)}
-          <button type="button" class="act-{b.kind}" data-testid="act-{b.kind}" disabled={locked} onclick={() => onAct(b.action)}>{b.label}</button>
-        {/each}
+    {:else if footer.kind === "paused"}
+      <div class="message paused-box" data-testid="state-paused" role="status">
+        <p class="headline paused" data-testid="paused-label">Paused</p>
+        <p class="sub">The host paused the game.</p>
+        {@render turnLine()}
       </div>
-    </div>
-  {:else if paused}
-    <p class="paused" data-testid="paused-label">Paused</p>
-  {/if}
+    {:else if footer.kind === "folded"}
+      <div class="message folded" data-testid="state-folded" role="status">
+        <p class="headline">You folded</p>
+        <p class="sub">Sit tight until the next hand.</p>
+        {@render turnLine()}
+      </div>
+    {:else if footer.kind === "allIn"}
+      <div class="message allin" data-testid="state-allin" role="status">
+        <p class="headline">You're all-in</p>
+        <p class="sub">Nothing left to do but hope.</p>
+        {@render turnLine()}
+      </div>
+    {:else}
+      <div class="message waiting" data-testid="state-waiting">
+        <p class="headline" data-testid="turn">{waiting.lead}{#if waiting.name}<span class="who" data-testid="turn-name">{waiting.name}</span>{/if}</p>
+        <p class="sub" data-testid="my-bet">Your bet this round: {footer.myBet}</p>
+      </div>
+    {/if}
 
-  {#if hand.error}<p class="error" data-testid="hand-error" role="alert">{hand.error}</p>{/if}
+    {#if hand.error}<p class="error" data-testid="hand-error" role="alert">{hand.error}</p>{/if}
+  </div>
 </section>
+
+{#snippet turnLine()}
+  <p class="sub" data-testid="turn">{waiting.lead}{#if waiting.name}<span class="who" data-testid="turn-name">{waiting.name}</span>{/if}</p>
+{/snippet}
 
 <style>
   .hand {
-    width: min(100%, 24rem);
+    container-type: inline-size;
+    flex: 1 1 auto;
+    min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 0.4rem;
+    gap: 20px;
+  }
+  /* On your own turn the actions need the room: tighter gaps, and the cards may shrink further
+     (CLB-100: Fold / Call stay on screen at 375x667). */
+  .hand[data-footer="myTurn"] {
+    gap: 12px;
+    --cards-min-height: 4rem;
+  }
+  .hand > :global(*) {
+    flex-shrink: 0;
+  }
+  .hand > :global(.cards) {
+    flex-shrink: 1;
+  }
+  .boxes {
+    display: flex;
+    gap: 12px;
+  }
+  .foot {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
     text-align: center;
   }
-  .cards {
-    display: flex;
-    justify-content: center;
-    gap: 0.8rem;
-    min-height: 5rem;
-  }
-  .card {
+  .message {
     display: flex;
     flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    width: 4.2rem;
-    height: 5rem;
-    font-size: 1.8rem;
-    font-weight: 700;
-    color: #1a0b2e;
-    background: var(--cream);
-    border-radius: 0.5rem;
+    gap: 6px;
+    padding: 16px;
+    text-align: center;
+    border: 2px dashed #3a2856;
+    border-radius: 16px;
+    overflow-wrap: anywhere;
   }
-  .cards.dim {
-    opacity: 0.35;
-    filter: grayscale(1);
-  }
-  .state {
+  .message p {
     margin: 0;
-    padding: 0.6rem 0.8rem;
-    display: flex;
-    flex-direction: column;
-    gap: 0.15rem;
-    border-radius: 0.6rem;
   }
-  .state strong {
-    font-size: 1.3rem;
+  .headline {
+    font-size: 22px;
+    font-weight: 700;
+    line-height: 1.25;
+    color: var(--cream);
   }
-  .state span {
+  .sub {
+    font-size: 15px;
     color: var(--muted);
   }
-  .state.folded {
-    background: var(--bg-raised);
-    border: 2px dashed #5a4a7c;
+  .who {
+    color: var(--pink);
+  }
+  .message.folded .headline {
     color: var(--muted);
   }
-  .state.allin {
+  .message.allin {
     background: #3a1030;
     border: 2px solid var(--pink);
-    color: var(--pink);
     box-shadow: 0 0 1rem #ff66c455;
   }
-  .card.red {
-    color: #d6246e;
-  }
-  .stats {
-    display: flex;
-    justify-content: space-around;
-  }
-  .stats p {
-    margin: 0;
-    color: var(--muted);
-    display: flex;
-    flex-direction: column;
-  }
-  .stats strong {
-    color: var(--cream);
-    font-size: 1.3rem;
+  .message.allin .headline {
+    color: var(--pink);
   }
   .turn {
     margin: 0;
@@ -282,12 +292,11 @@
     text-transform: uppercase;
     color: var(--pink);
   }
-  .error,
-  .note {
+  .headline.paused {
+    font-size: 22px;
+  }
+  .error {
     margin: 0;
     color: #ff8f8f;
-  }
-  .note {
-    color: var(--muted);
   }
 </style>

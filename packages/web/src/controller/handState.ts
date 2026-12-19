@@ -252,3 +252,36 @@ export function actMessage(view: PlayerView, action: PlayerAction): ActMessage {
   const turnId = view.table.turnId;
   return turnId === null ? { type: "act", action } : { type: "act", action, turnId };
 }
+
+/**
+ * What goes at the bottom of the in-hand screen, under the cards, pot and boxes (CLB-100). Your own
+ * turn shows the actions; otherwise one message box: paused first, then folded or all-in, else who
+ * the game is waiting for.
+ */
+export type FooterKind = "myTurn" | "paused" | "folded" | "allIn" | "waiting";
+
+export interface Footer {
+  readonly kind: FooterKind;
+  /** Whose turn it is, or null between turns (dealing, showdown). */
+  readonly turnName: string | null;
+  /** The chips this player has put in on the current betting round. */
+  readonly myBet: number;
+}
+
+export function footerFor(view: PlayerView): Footer {
+  const turnName = nameOf(view, view.table.toAct);
+  const myBet = me(view)?.bet ?? 0;
+  const mode = handMode(view);
+  let kind: FooterKind;
+  if (isMyTurn(view) && mode === "playing") kind = "myTurn";
+  else if (view.table.paused) kind = "paused";
+  else if (mode === "folded") kind = "folded";
+  else if (mode === "allIn") kind = "allIn";
+  else kind = "waiting";
+  return { kind, turnName, myBet };
+}
+
+/** The pieces of "Waiting for NAME" (the name is shown in pink), or a plain line between turns. */
+export function waitingText(footer: Footer): { lead: string; name: string | null } {
+  return footer.turnName === null ? { lead: "Waiting…", name: null } : { lead: "Waiting for ", name: footer.turnName };
+}

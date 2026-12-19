@@ -4,8 +4,10 @@
   import Brand from "../lib/Brand.svelte";
   import { ServerClock } from "../lib/clock";
   import FitText from "../lib/FitText.svelte";
+  import { connectionStatusText } from "../lib/status";
   import GameOver from "./GameOver.svelte";
   import Hand from "./Hand.svelte";
+  import PhoneHeader from "./PhoneHeader.svelte";
   import Spectator from "./Spectator.svelte";
   import {
     RESULT_MS,
@@ -175,6 +177,8 @@
   const stoppedStatus = $derived(stopped ? "Not connected" : undefined);
   const offline = $derived(status !== "connected");
   const standings = $derived(over ? standingsFor(over, view.me?.playerId ?? null) : null);
+  // During a hand (playing or watching after busting) the compact header replaces the big logo and title.
+  const inHand = $derived(view.screen === "waiting" && !standings && hand.view !== null);
   const others = $derived((view.lobby?.players ?? []).filter((p) => p.id !== view.me?.playerId));
 </script>
 
@@ -184,7 +188,11 @@
   {/if}
 {/snippet}
 
-<Brand title={SCREEN_TITLES.controller} kind="phone" state={status} statusOverride={stoppedStatus}>
+{#snippet compactHeader()}
+  <PhoneHeader state={status} status={connectionStatusText(status, null, stoppedStatus)} code={view.code} nickname={view.me?.nickname ?? ""} />
+{/snippet}
+
+<Brand title={SCREEN_TITLES.controller} kind="phone" state={status} statusOverride={stoppedStatus} header={inHand ? compactHeader : undefined}>
   {#if status === "reconnecting" && (view.screen === "waiting" || view.screen === "resuming")}
     <p class="reconnecting" data-testid="reconnecting-banner" role="status">Connection lost. Reconnecting…</p>
   {/if}
@@ -228,10 +236,8 @@
     {@render myName()}
     <GameOver {standings} />
   {:else if view.screen === "waiting" && hand.view && hand.view.busted}
-    {@render myName()}
     <Spectator {hand} {offline} onRebuy={rebuy} />
   {:else if view.screen === "waiting" && hand.view}
-    {@render myName()}
     <Hand {hand} {clock} {offline} onAct={act} />
   {:else if view.screen === "waiting"}
     <section class="waiting" data-testid="waiting">
