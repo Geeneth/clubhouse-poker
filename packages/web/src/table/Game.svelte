@@ -1,23 +1,28 @@
 <script lang="ts">
   // The live game on the shared screen. It shows what the server's table view says and decides nothing.
   // Hole cards are never in a table view, so none can be drawn here (they appear only at showdown).
-  import { onMount } from "svelte";
+  import { onMount, tick as nextFrame } from "svelte";
   import FitText from "../lib/FitText.svelte";
   import type { HandResultView, TableView } from "@clubhouse/server/protocol";
   import type { ServerClock } from "../lib/clock";
-  import { CONFIRM_MS, END_NIGHT, kickTarget, pauseLabel, sameTarget, stillValid, tap, type Armed } from "./hostControls";
+  import { CONFIRM_MS, END_NIGHT, pauseLabel, sameTarget, seatStillThere, stillValid, tap, toggleSeat, type Armed, type OpenSeat } from "./hostControls";
   import {
     blindClock,
     cardIsRed,
     cardRank,
-    cardText,
+    formatChips,
     formatClock,
+    MIDDLE,
+    OVAL,
     potLabels,
     resultDisplay,
-    seatFolded,
+    seatDisplay,
     SUIT_SYMBOLS,
     seatBadges,
-    seatPosition,
+    seatLayout,
+    seatOptionsLabel,
+    seatPanelRect,
+    sidePotLine,
     statusText,
     totalPot,
     turnMsLeft,
@@ -47,7 +52,7 @@
     onEndNight?: () => void;
   } = $props();
 
-  // Kick and End night need a second tap on the same button; the first tap only arms it.
+  // End night needs a second tap on the same button; the first tap only arms it.
   let armed = $state<Armed>(null);
   let armTimer: ReturnType<typeof setTimeout> | undefined;
   function press(target: Armed) {
@@ -68,7 +73,45 @@
   $effect(() => {
     const ids = view.players.map((p) => p.id);
     if (stillValid(armed, ids) !== armed) armed = null;
+    if (seatStillThere(openSeat, ids) !== openSeat) openSeat = null;
   });
+
+  // Clicking a seat opens a small panel under it with "Kick NAME" and "Cancel"; only one is open at a time.
+  let openSeat = $state<OpenSeat>(null);
+  let cancelButton = $state<HTMLButtonElement | undefined>();
+  const seatButtons: Record<string, HTMLButtonElement> = {};
+  async function clickSeat(playerId: string) {
+    openSeat = toggleSeat(openSeat, playerId);
+    if (openSeat !== null) {
+      // Move focus into the panel (onto Cancel, the safe choice) so a keyboard user can reach it.
+      await nextFrame();
+      cancelButton?.focus();
+    }
+  }
+  /** Close the panel; `refocus` gives focus back to its seat (after Cancel, Escape or Kick). */
+  function closePanel(refocus: boolean) {
+    const id = openSeat;
+    openSeat = null;
+    if (refocus && id !== null) seatButtons[id]?.focus();
+  }
+  function kick(playerId: string) {
+    onKick(playerId);
+    closePanel(true);
+  }
+  function onWindowKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && openSeat !== null) {
+      event.preventDefault();
+      closePanel(true);
+    }
+  }
+  function onWindowClick(event: MouseEvent) {
+    if (openSeat === null) return;
+    const target = event.target instanceof Element ? event.target : null;
+    // Clicks on a seat are the seat's own business (it opens its panel or closes it); the panel handles its buttons.
+    if (target?.closest('[data-testid="seat"], [data-testid="seat-panel"]')) return;
+    closePanel(false);
+  }
+  const panelPlayer = $derived(openSeat === null ? null : (view.players.find((p) => p.id === openSeat) ?? null));
 
   // Re-render the countdowns a few times a second; the time itself always comes from the server clock.
   let tick = $state(0);
@@ -87,189 +130,267 @@
   const turnLeft = $derived(turnMsLeft(view, timeLeft));
   const blinds = $derived(blindClock(view, timeLeft));
   const pots = $derived(potLabels(view.pots));
+  const sideLine = $derived(sidePotLine(view.pots));
   const total = $derived(totalPot(view));
-  const count = $derived(view.players.length);
+  const slots = $derived(seatLayout(view.players.length));
+  /** Board slots: the dealt cards, then dashed outlines for the cards still to come. */
+  const undealt = $derived(Math.max(0, 5 - view.board.length));
+  /** Design px to screen: positions come from the pure layout in gameState.ts. */
+  const px = (n: number) => `calc(${n} * var(--s))`;
   const names = $derived(new Map(view.players.map((p) => [p.id, p.nickname])));
 
   const display = $derived(result && result.handNumber === view.handNumber ? resultDisplay(result, names) : null);
 </script>
 
+<svelte:window onkeydown={onWindowKeydown} onclick={onWindowClick} />
+
 <main class="game" data-testid="game" data-paused={view.paused}>
   <header class="game-bar">
-    <span class="bar-item" data-testid="room-label">Room <strong>{roomCode}</strong></span>
-    <span class="bar-item" data-testid="hand-number">Hand {view.handNumber}</span>
-    <span class="bar-item" data-testid="blind-level">
-      Level {view.blindLevel}: blinds <strong data-testid="blinds">{view.blinds.small}/{view.blinds.big}</strong>
-    </span>
-    <span class="bar-item" data-testid="blind-clock">
-      {#if blinds.kind === "stopped"}
-        Blinds have stopped rising
-      {:else if blinds.kind === "nextHand"}
-        Next level starts with the next hand
+    <div class="bar-side" data-testid="host-controls" aria-label="Host controls">
+      <span class="bar-item" data-testid="room-label">Room <strong>{roomCode}</strong></span>
+      <button type="button" class="hc-btn" data-testid="pause-toggle" onclick={() => (view.paused ? onResume() : onPause())} disabled={!connected}>
+        {pauseLabel(view.paused)}
+      </button>
+      {#if sameTarget(armed, END_NIGHT)}
+        <button type="button" class="hc-btn hc-danger" data-testid="end-night-confirm" onclick={() => press(END_NIGHT)}>Tap again to end the night</button>
+        <button type="button" class="hc-btn" data-testid="cancel-confirm" onclick={cancelArmed}>Cancel</button>
       {:else}
-        Next level in <strong data-testid="blind-countdown">{formatClock(blinds.msLeft)}</strong>
+        <button type="button" class="hc-btn" data-testid="end-night" onclick={() => press(END_NIGHT)} disabled={!connected}>End night</button>
       {/if}
-    </span>
+    </div>
+    <div class="bar-side bar-right">
+      <span class="bar-item" data-testid="hand-number">Hand {view.handNumber}</span>
+      <span class="bar-item" data-testid="blind-level">
+        Level {view.blindLevel} · Blinds <strong data-testid="blinds">{view.blinds.small}/{view.blinds.big}</strong>
+      </span>
+      <span class="bar-item" data-testid="blind-clock">
+        {#if blinds.kind === "stopped"}
+          Blinds have stopped rising
+        {:else if blinds.kind === "nextHand"}
+          Next level starts with the next hand
+        {:else}
+          Next level in <strong data-testid="blind-countdown">{formatClock(blinds.msLeft)}</strong>
+        {/if}
+      </span>
+    </div>
   </header>
-
-  <div class="host-controls" data-testid="host-controls" aria-label="Host controls">
-    <button type="button" class="hc-btn" data-testid="pause-toggle" onclick={() => (view.paused ? onResume() : onPause())} disabled={!connected}>
-      {pauseLabel(view.paused)}
-    </button>
-    {#if sameTarget(armed, END_NIGHT)}
-      <button type="button" class="hc-btn hc-danger" data-testid="end-night-confirm" onclick={() => press(END_NIGHT)}>Tap again to end the night</button>
-      <button type="button" class="hc-btn" data-testid="cancel-confirm" onclick={cancelArmed}>Cancel</button>
-    {:else}
-      <button type="button" class="hc-btn" data-testid="end-night" onclick={() => press(END_NIGHT)} disabled={!connected}>End night</button>
-    {/if}
-    {#if hostError}<p class="error host-error" role="alert" data-testid="host-error">{hostError}</p>{/if}
-  </div>
 
   {#if !connected}
     <p class="conn-banner" role="status" data-testid="connection-status">Reconnecting…</p>
   {/if}
 
   <section class="stage" aria-label="Table">
-    <div class="felt"></div>
-    <div class="middle">
-    {#if view.paused}
-      <div class="banner paused" role="status" data-testid="paused-banner">PAUSED</div>
-    {:else if view.waitingForRebuy}
-      <div class="banner waiting" role="status" data-testid="waiting-rebuy">
-        Waiting for a rebuy, or for the host to end the night
-      </div>
-    {/if}
+    {#if hostError}<p class="error host-error" role="alert" data-testid="host-error">{hostError}</p>{/if}
+    <div
+      class="felt"
+      style="left: {px(OVAL.cx - OVAL.rx)}; top: {px(OVAL.cy - OVAL.ry)}; width: {px(OVAL.rx * 2)}; height: {px(OVAL.ry * 2)}"
+    ></div>
+    <div class="middle" style="left: {px(MIDDLE.x)}; top: {px(MIDDLE.y)}; width: {px(MIDDLE.width)}; max-height: {px(MIDDLE.height)}">
+      {#if view.paused}
+        <div class="banner paused" role="status" data-testid="paused-banner">PAUSED</div>
+      {:else if view.waitingForRebuy}
+        <div class="banner waiting" role="status" data-testid="waiting-rebuy">
+          Waiting for a rebuy, or for the host to end the night
+        </div>
+      {/if}
       <ol class="board" data-testid="board" aria-label="Community cards">
         {#each view.board as card}
           <li class="card" class:red={cardIsRed(card)} data-testid="board-card">
-            <span>{cardRank(card)}</span><span>{SUIT_SYMBOLS[card.suit]}</span>
+            <span class="card-rank">{cardRank(card)}</span><span class="card-suit">{SUIT_SYMBOLS[card.suit]}</span>
           </li>
-        {:else}
-          <li class="board-empty muted">No community cards yet</li>
+        {/each}
+        {#each { length: undealt } as _}
+          <li class="card card-slot" data-testid="board-slot" aria-hidden="true"></li>
         {/each}
       </ol>
-      <p class="pot-total" data-testid="pot-total">Pot <strong>{total}</strong></p>
-      <ul class="pots" data-testid="pots" aria-label="Pots">
-        {#each pots as pot}
-          <li class="pot" data-testid="pot" data-label={pot.label}>
-            <span class="pot-label">{pot.label}</span> <strong>{pot.amount}</strong>
-          </li>
-        {/each}
-      </ul>
       {#if display}
         <section class="result" data-testid="hand-result" data-ended-by={display.endedBy} aria-label="Hand result">
           <h2 class="result-headline"><FitText text={display.headline} min={16} testid="result-headline" /></h2>
-          {#each display.pots as pot}
-            <p class="result-pot" data-testid="result-pot">
-              <span class="pot-label">{pot.label} {pot.amount}:</span>
-              <FitText text={pot.winners} />
-            </p>
-          {/each}
-          {#each display.hands as hand (hand.playerId)}
-            <div class="result-hand" data-testid="result-hand" data-player={hand.playerId}>
-              <FitText class="result-name" text={hand.name} testid="result-name" />
-              <strong data-testid="result-category">{hand.category}</strong>
-              <span class="result-cards" data-testid="result-cards">
-                {#each hand.cards as card}
-                  <span class="mini" class:red={cardIsRed(card)}>{cardText(card)}</span>
-                {/each}
-              </span>
-            </div>
-          {/each}
+          <div class="result-pots">
+            {#each display.pots as pot}
+              <p class="result-pot" data-testid="result-pot">
+                <span class="pot-label">{pot.label} {formatChips(pot.amount)}:</span>
+                <FitText text={pot.winners} />
+              </p>
+            {/each}
+          </div>
           {#if display.returned}<p class="result-returned"><FitText text={display.returned} testid="result-returned" /></p>{/if}
         </section>
+      {:else}
+        <p class="pot-total" data-testid="pot-total">POT <strong>{formatChips(total)}</strong></p>
+        {#if sideLine}
+          <p class="pots" data-testid="pots" aria-label={sideLine}>
+            {#each pots as pot, i}{#if i > 0}<span class="pot-sep" aria-hidden="true">{" · "}</span>{/if}<span class="pot" data-testid="pot" data-label={pot.label}>{pot.label} <strong>{formatChips(pot.amount)}</strong></span>{/each}
+          </p>
+        {/if}
       {/if}
     </div>
 
     {#each view.players as player, i (player.id)}
-      {@const pos = seatPosition(i, count)}
+      {@const slot = slots[i]!}
+      {#if player.bet > 0}
+        <span
+          class="bet bet-{slot.bet.anchor}"
+          style="left: {px(slot.bet.x)}; top: {px(slot.bet.y)}"
+          data-testid="seat-bet"
+          data-player={player.id}
+        >
+          <span class="chip-icon" aria-hidden="true"></span>
+          <span class="visually-hidden">{player.nickname} bet </span><span data-testid="bet-amount">{formatChips(player.bet)}</span>
+        </span>
+      {/if}
+    {/each}
+
+    {#each view.players as player, i (player.id)}
+      {@const slot = slots[i]!}
       {@const turn = view.toAct === player.id}
       {@const status = statusText(player, view)}
-      <div
+      {@const seat = seatDisplay(player, view, display)}
+      <button
+        type="button"
         class="seat"
         class:turn
-        class:folded={seatFolded(player, view)}
-        class:out={player.status === "out"}
-        class:away={!player.connected}
-        style="left: {pos.x}%; top: {pos.y}%"
+        class:muted={seat.muted}
+        class:out={seat.out}
+        class:selected={openSeat === player.id}
+        style="left: {px(slot.x)}; top: {px(slot.y)}"
+        aria-label={seatOptionsLabel(player.nickname)}
+        aria-describedby="seat-info-{i}"
+        aria-expanded={openSeat === player.id}
+        aria-controls={openSeat === player.id ? "seat-panel" : undefined}
+        bind:this={seatButtons[player.id]}
+        onclick={() => clickSeat(player.id)}
         data-testid="seat"
         data-player={player.id}
+        data-side={slot.side}
         data-turn={turn}
         data-status={player.status}
         data-connected={player.connected}
+        data-cards={seat.cards.kind}
       >
-        <div class="seat-top">
-          <FitText class="seat-name" text={player.nickname} testid="seat-name" />
-          {#each seatBadges(view, player.id) as badge}
-            <span class="badge badge-{badge}" data-testid="badge-{badge}">{badge}</span>
-          {/each}
-        </div>
-        <div class="seat-chips">
-          <span data-testid="seat-stack">{player.stack}</span>
-          <div class="seat-actions">
-            {#if sameTarget(armed, kickTarget(player.id))}
-              <button type="button" class="hc-btn hc-danger hc-small" data-testid="kick-confirm" onclick={() => press(kickTarget(player.id))}>Tap again to kick</button>
-              <button type="button" class="hc-btn hc-small" data-testid="cancel-confirm" onclick={cancelArmed}>Cancel</button>
-            {:else}
-              <button type="button" class="hc-btn hc-small" data-testid="kick" onclick={() => press(kickTarget(player.id))} disabled={!connected}>Kick</button>
+        <span class="seat-cards">
+          {#if seat.cards.kind === "faceUp"}
+            {#each seat.cards.hole as card}
+              <span class="hole face" class:red={cardIsRed(card)} data-testid="seat-hole-card">
+                <span>{cardRank(card)}</span><span>{SUIT_SYMBOLS[card.suit]}</span>
+              </span>
+            {/each}
+            <span class="cards-banner hand-banner" data-testid="seat-hand-name">{seat.cards.handName}</span>
+          {:else if seat.cards.kind === "empty"}
+            <span class="hole empty" data-testid="seat-empty-card"></span>
+            <span class="hole empty" data-testid="seat-empty-card"></span>
+          {:else}
+            {#each [0, 1] as _}
+              <span class="hole back" data-testid="seat-card-back"><img src="/logo.png" alt="" /></span>
+            {/each}
+          {/if}
+          {#if seat.allInBanner}<span class="cards-banner all-in-banner" data-testid="seat-all-in-banner">ALL IN</span>{/if}
+          <span class="badges">
+            {#each seatBadges(view, player.id) as badge}
+              <span class="badge badge-{badge}" data-testid="badge-{badge}">{badge}</span>
+            {/each}
+          </span>
+        </span>
+        <span class="seat-name-row">
+          <span class="seat-name-box" data-testid="seat-name-box">
+            <span class="seat-name" data-testid="seat-name">{player.nickname}</span>
+            {#if !player.connected}
+              <span class="away-mark" data-testid="seat-away">
+                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M2 2l20 20M8.5 16.5a5 5 0 0 1 7 0M5 13a10 10 0 0 1 5.2-2.8M19 13a10 10 0 0 0-2.2-1.6M1.5 9.5a15 15 0 0 1 4.3-2.8M22.5 9.5A15 15 0 0 0 10.7 5.1" />
+                  <circle cx="12" cy="20" r="1.2" />
+                </svg>
+                <span class="visually-hidden">Phone disconnected</span>
+              </span>
             {/if}
-          </div>
-        </div>
-        <div class="seat-meta">
-          {#if player.bet > 0}<span class="bet" data-testid="seat-bet">Bet {player.bet}</span>{/if}
-          {#if status}<span class="status" data-testid="seat-status">{status}</span>{/if}
-          {#if !player.connected}<span class="away-mark" data-testid="seat-away">Disconnected</span>{/if}
-        </div>
-        {#if turn}
-          <div class="turn-timer" data-testid="turn-timer" data-frozen={view.paused}>
-            <span class="turn-label">Turn</span>
-            {#if turnLeft !== null}<strong data-testid="turn-countdown">{formatClock(turnLeft)}</strong>{/if}
-          </div>
-        {/if}
-      </div>
+          </span>
+          {#if turn && turnLeft !== null}
+            <strong class="turn-timer" data-testid="turn-timer" data-frozen={view.paused}>
+              <span class="visually-hidden">Time left: </span><span data-testid="turn-countdown">{formatClock(turnLeft)}</span>
+            </strong>
+          {/if}
+        </span>
+        <span class="seat-chips" data-testid="seat-chips">
+          {#if seat.chips.kind === "amount"}
+            <span data-testid="seat-stack">{seat.chips.amount}</span>
+          {:else}
+            <span class="chips-label" data-testid="seat-chips-label">{seat.chips.text}</span>
+          {/if}
+        </span>
+        <!-- The button's name is "Options for NAME"; what the seat shows is read as its description. -->
+        <span class="visually-hidden" id="seat-info-{i}">
+          {seat.chips.kind === "amount" ? `${seat.chips.amount} chips` : seat.chips.text}{#if status}. <span data-testid="seat-status">{status}</span>{/if}{#if turn}. Their turn{/if}
+        </span>
+      </button>
     {/each}
+
+    {#if panelPlayer}
+      {@const rect = seatPanelRect(slots[view.players.indexOf(panelPlayer)]!)}
+      <div
+        id="seat-panel"
+        class="seat-panel"
+        role="group"
+        aria-label={seatOptionsLabel(panelPlayer.nickname)}
+        style="left: {px(rect.x)}; top: {px(rect.y)}; width: {px(rect.width)}; height: {px(rect.height)}"
+        data-testid="seat-panel"
+        data-player={panelPlayer.id}
+        data-placement={rect.placement}
+      >
+        <button type="button" class="panel-kick" data-testid="kick" onclick={() => kick(panelPlayer.id)} disabled={!connected}>
+          Kick {panelPlayer.nickname}
+        </button>
+        <button type="button" class="panel-cancel" data-testid="seat-panel-cancel" bind:this={cancelButton} onclick={() => closePanel(true)}>
+          Cancel
+        </button>
+      </div>
+    {/if}
   </section>
 </main>
 
 <style>
   .game {
+    /* One design pixel at 1920x1080. Everything on this screen is a multiple of it, so the whole table
+       (bar, oval, cards, seats, bets) keeps the same shape at 1440x900 and nothing can come to overlap. */
+    --s: min(calc(100vw / 1920), calc(100vh / 1080));
     position: relative;
     height: 100vh;
     display: flex;
     flex-direction: column;
-    padding: 0.75rem 1.5rem 1rem;
-    gap: 0.5rem;
+    align-items: center;
     overflow: hidden;
   }
   .game-bar {
+    box-sizing: border-box;
+    flex: none;
+    width: calc(1920 * var(--s));
+    height: calc(64 * var(--s));
+    padding: 0 calc(32 * var(--s));
     display: flex;
-    flex-wrap: wrap;
+    align-items: center;
     justify-content: space-between;
-    gap: 0.25rem 1.5rem;
-    font-size: 1.25rem;
+    gap: calc(24 * var(--s));
+    font-size: calc(24 * var(--s));
     color: var(--muted);
+    white-space: nowrap;
+  }
+  .bar-side {
+    display: flex;
+    align-items: center;
+    gap: calc(16 * var(--s));
+  }
+  .bar-right {
+    gap: calc(32 * var(--s));
   }
   .game-bar strong {
     color: var(--cream);
   }
-  .host-controls {
-    /* A thin row under the bar, outside the table area, so it never covers a seat. */
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.5rem 0.75rem;
-  }
-  .host-error {
-    min-height: 0;
-    font-size: 1.1rem;
-  }
   .hc-btn {
     font: inherit;
-    font-size: 1rem;
+    font-size: calc(20 * var(--s));
     font-weight: 700;
-    padding: 0.25rem 0.9rem;
+    padding: calc(4 * var(--s)) calc(18 * var(--s));
     border-radius: 999px;
-    border: 2px solid var(--pink);
+    border: calc(2 * var(--s)) solid var(--pink);
     background: var(--bg-raised);
     color: var(--cream);
     cursor: pointer;
@@ -282,249 +403,468 @@
     background: var(--pink);
     color: var(--bg);
   }
-  .hc-small {
-    font-size: 0.8rem;
-    padding: 0 0.6rem;
-    border-width: 1px;
+  .stage {
+    /* The table area under the bar: 1920x1016 design px, centred in what is left of the screen. */
+    position: relative;
+    flex: none;
+    width: calc(1920 * var(--s));
+    height: calc(1016 * var(--s));
+    margin: auto 0;
   }
-  .seat-actions {
+  .host-error {
+    /* In the top-left corner, outside the oval, where no seat ever sits. */
+    position: absolute;
+    left: calc(32 * var(--s));
+    top: calc(8 * var(--s));
+    max-width: calc(440 * var(--s));
+    min-height: 0;
+    margin: 0;
+    font-size: calc(20 * var(--s));
+  }
+  .felt {
+    position: absolute;
+    box-sizing: border-box;
+    border-radius: 50%;
+    background: radial-gradient(ellipse at center, #34175a 0%, #22103d 100%);
+    border: calc(3 * var(--s)) solid rgb(255 102 196 / 55%);
+    box-shadow: 0 0 calc(48 * var(--s)) calc(4 * var(--s)) rgb(255 102 196 / 22%);
+  }
+  .middle {
+    position: absolute;
     display: flex;
-    gap: 0.4rem;
+    flex-direction: column;
+    align-items: center;
+    gap: calc(8 * var(--s));
   }
   .banner {
-    /* In the middle of the felt, above the board, so it never covers a seat. */
+    /* Over the community cards, so it never covers a seat or a bet. */
+    position: absolute;
+    left: 50%;
+    top: calc(92 * var(--s));
+    transform: translate(-50%, -50%);
+    z-index: 3;
     margin: 0;
-    padding: 0.3rem 1.5rem;
-    border-radius: 0.75rem;
+    padding: calc(8 * var(--s)) calc(36 * var(--s));
+    border-radius: calc(16 * var(--s));
     font-weight: 800;
     letter-spacing: 0.1em;
-    font-size: 1.5rem;
+    font-size: calc(32 * var(--s));
     text-align: center;
+    white-space: nowrap;
   }
   .paused {
     background: var(--pink);
     color: var(--bg);
-    font-size: 2.25rem;
+    font-size: calc(56 * var(--s));
   }
   .waiting {
     background: var(--bg-raised);
-    border: 2px solid var(--pink);
+    border: calc(2 * var(--s)) solid var(--pink);
     letter-spacing: 0;
-  }
-  .stage {
-    position: relative;
-    flex: 1;
-    min-height: 0;
-  }
-  .felt {
-    position: absolute;
-    inset: 12% 8%;
-    border-radius: 50%;
-    background: radial-gradient(ellipse, #3a1560 0%, #1b0b30 80%);
-    box-shadow: 0 0 3rem rgb(255 102 196 / 25%) inset, 0 0 2rem rgb(255 102 196 / 20%);
-    border: 3px solid rgb(255 102 196 / 45%);
-  }
-  .middle {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
-    width: 42%;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 0.3rem;
   }
   .board {
     list-style: none;
     margin: 0;
     padding: 0;
     display: flex;
-    gap: 0.5rem;
+    gap: calc(16 * var(--s));
   }
   .card {
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    width: clamp(2.8rem, 5vw, 4.5rem);
-    aspect-ratio: 5 / 7;
+    width: calc(132 * var(--s));
+    height: calc(184 * var(--s));
     background: var(--cream);
     color: #1b0b30;
-    border-radius: 0.4rem;
+    border-radius: calc(12 * var(--s));
     font-weight: 800;
-    font-size: clamp(1.2rem, 2.2vw, 2rem);
-    line-height: 1.1;
+    line-height: 1;
+  }
+  .card-rank {
+    font-size: calc(44 * var(--s));
+  }
+  .card-suit {
+    font-size: calc(76 * var(--s));
   }
   .card.red {
     color: #d6246e;
   }
+  .card-slot {
+    background: none;
+    border: calc(3 * var(--s)) dashed rgb(255 102 196 / 55%);
+  }
   .pot-total {
     margin: 0;
-    font-size: 1.75rem;
-    line-height: 1.2;
+    font-size: calc(52 * var(--s));
+    font-weight: 900;
+    line-height: 1.1;
+    letter-spacing: 0.02em;
+    color: var(--cream);
   }
   .pot-total strong {
     color: var(--pink);
   }
   .pots {
-    list-style: none;
     margin: 0;
-    padding: 0;
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: center;
-    gap: 0.4rem 1rem;
-    font-size: 1.25rem;
+    font-size: calc(22 * var(--s));
+    line-height: 1.3;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .pot-sep {
+    white-space: pre;
+  }
+  .pots strong {
+    font-weight: 700;
   }
   .pot-label {
     color: var(--muted);
   }
   .result {
+    /* Takes the pot's place under the cards (the pot has been paid out by then). */
+    box-sizing: border-box;
     width: 100%;
-    padding: 0.35rem 0.6rem;
+    padding: calc(6 * var(--s)) calc(16 * var(--s));
     background: rgb(27 11 48 / 85%);
-    border: 2px solid var(--pink);
-    border-radius: 0.75rem;
-    font-size: 1rem;
+    border: calc(2 * var(--s)) solid var(--pink);
+    border-radius: calc(14 * var(--s));
+    font-size: calc(20 * var(--s));
+    line-height: 1.3;
     text-align: center;
   }
   .result p {
     margin: 0;
   }
+  .result-pots {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0 calc(20 * var(--s));
+  }
   .result-pot {
     display: flex;
     justify-content: center;
-    gap: 0.4rem;
+    gap: calc(6 * var(--s));
     min-width: 0;
+    max-width: 100%;
   }
   .result-pot .pot-label {
     flex: none;
   }
   .result-headline {
-    margin: 0 0 0.1rem;
-    font-size: 1.3rem;
+    margin: 0;
+    font-size: calc(34 * var(--s));
+    line-height: 1.2;
     color: var(--pink);
   }
-  .result-hand {
-    /* One line per hand, however many hands there are: name (shrinks), hand name, five small cards. */
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    align-items: center;
-    gap: 0 0.6rem;
-    line-height: 1.5;
-  }
-  .result-hand :global(.result-name) {
-    font-weight: 700;
-    text-align: left;
-  }
-  .result-cards {
-    display: inline-flex;
-    gap: 0.2rem;
-  }
-  .mini {
-    padding: 0 0.25rem;
-    font-size: 0.9rem;
-    white-space: nowrap;
-    background: var(--cream);
-    color: #1b0b30;
-    border-radius: 0.25rem;
-    font-weight: 800;
-  }
-  .mini.red {
-    color: #d6246e;
-  }
   .seat {
+    /* Sizes are the design's px at 1920x1080, times --s, so the seat scales with the screen.
+       It is a button for the host (it opens the seat's panel), so the browser's button look is reset. */
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: inherit;
+    text-align: inherit;
+    cursor: pointer;
     position: absolute;
     transform: translate(-50%, -50%);
-    width: clamp(10rem, 16%, 15rem);
-    padding: 0.5rem 0.75rem;
-    background: var(--bg-raised);
-    border: 2px solid rgb(185 169 204 / 35%);
-    border-radius: 0.75rem;
+    width: calc(240 * var(--s));
     display: flex;
     flex-direction: column;
-    gap: 0.15rem;
-    font-size: 1.1rem;
+    gap: calc(8 * var(--s));
   }
   .seat.turn {
-    border-color: var(--pink);
-    box-shadow: 0 0 1.5rem rgb(255 102 196 / 80%);
-    transform: translate(-50%, -50%) scale(1.06);
     z-index: 2;
   }
-  .seat.folded,
+  .seat:focus-visible {
+    outline: calc(3 * var(--s)) solid var(--cream);
+    outline-offset: calc(6 * var(--s));
+    border-radius: calc(12 * var(--s));
+  }
   .seat.out {
-    opacity: 0.55;
+    opacity: 0.4;
   }
-  .seat.away {
-    border-style: dashed;
+  .seat-cards {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    gap: calc(10 * var(--s));
+    height: calc(140 * var(--s));
   }
-  .seat-top {
+  .hole {
+    position: relative;
+    box-sizing: border-box;
+    width: calc(100 * var(--s));
+    height: calc(140 * var(--s));
+    border-radius: calc(10 * var(--s));
+    flex: none;
+  }
+  .hole.back {
     display: flex;
     align-items: center;
-    gap: 0.3rem;
-    min-width: 0;
+    justify-content: center;
+    background: #2a1247;
+    border: calc(2 * var(--s)) solid #7a3a9e;
   }
-  .seat-top :global(.seat-name) {
-    flex: 1;
-    font-weight: 700;
+  .hole.back::after {
+    /* The thin pink line inside the border, like a printed card back. */
+    content: "";
+    position: absolute;
+    inset: calc(6 * var(--s));
+    border: 1px solid rgb(255 102 196 / 55%);
+    border-radius: calc(6 * var(--s));
+  }
+  .hole.back img {
+    width: 62%;
+    opacity: 0.3;
+  }
+  .hole.empty {
+    border: calc(2 * var(--s)) dashed rgb(185 169 204 / 45%);
+  }
+  .hole.face {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    padding-top: calc(10 * var(--s));
+    background: var(--cream);
+    color: #1b0b30;
+    font-weight: 800;
+    font-size: calc(36 * var(--s));
+    line-height: 1;
+  }
+  .hole.face.red {
+    color: #d6246e;
+  }
+  .cards-banner {
+    position: absolute;
+    left: calc(-6 * var(--s));
+    right: calc(-6 * var(--s));
+    top: 50%;
+    transform: translateY(-50%);
+    padding: calc(6 * var(--s)) 0;
+    text-align: center;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-radius: calc(6 * var(--s));
+  }
+  .all-in-banner {
+    background: var(--pink);
+    color: #1a0b22;
+    font-size: calc(28 * var(--s));
+    transform: translateY(-50%) rotate(-6deg);
+  }
+  .hand-banner {
+    top: auto;
+    bottom: calc(8 * var(--s));
+    transform: none;
+    background: #1a0b22;
+    color: var(--cream);
+    border: calc(2 * var(--s)) solid var(--pink);
+    font-size: calc(20 * var(--s));
+  }
+  .bet {
+    /* Between the seat and the centre; the layout gives the anchor point, the pill grows away from its seat. */
+    position: absolute;
+    z-index: 1;
+    box-sizing: border-box;
+    height: calc(40 * var(--s));
+    display: flex;
+    align-items: center;
+    gap: calc(8 * var(--s));
+    padding: 0 calc(16 * var(--s)) 0 calc(8 * var(--s));
+    border-radius: 999px;
+    background: #1a0b22;
+    border: calc(2 * var(--s)) solid #3a2856;
+    color: var(--cream);
+    font-weight: 800;
+    font-size: calc(22 * var(--s));
+    white-space: nowrap;
+  }
+  .bet-top {
+    transform: translateX(-50%);
+  }
+  .bet-bottom {
+    transform: translate(-50%, -100%);
+  }
+  .bet-left {
+    transform: translateY(-50%);
+  }
+  .bet-right {
+    transform: translate(-100%, -50%);
+  }
+  .chip-icon {
+    /* A pink poker chip: a ring with notches. */
+    flex: none;
+    width: calc(24 * var(--s));
+    height: calc(24 * var(--s));
+    border-radius: 50%;
+    background:
+      radial-gradient(circle, var(--pink) 0 34%, #1a0b22 35% 44%, transparent 45%),
+      repeating-conic-gradient(var(--pink) 0 30deg, var(--cream) 30deg 45deg);
+    box-shadow: 0 0 0 calc(2 * var(--s)) var(--pink);
+  }
+  .badges {
+    /* On the top-right corner of the cards; heads-up the dealer can also hold a blind. */
+    position: absolute;
+    top: calc(-12 * var(--s));
+    right: calc(-12 * var(--s));
+    display: flex;
+    gap: calc(4 * var(--s));
   }
   .badge {
-    flex: none;
-    padding: 0 0.35rem;
-    border-radius: 999px;
-    font-size: 0.85rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: calc(40 * var(--s));
+    height: calc(40 * var(--s));
+    border-radius: 50%;
+    font-size: calc(16 * var(--s));
     font-weight: 800;
     background: var(--cream);
-    color: var(--bg);
+    color: #1a0b22;
+    box-shadow: 0 0 0 calc(2 * var(--s)) #1a0b22;
   }
   .badge-D {
     background: var(--pink);
   }
-  .seat-chips {
-    /* The Kick button sits beside the chips, not on a row of its own, to keep a seat short. */
+  .seat-name-row {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    justify-content: space-between;
-    gap: 0.2rem 0.4rem;
-    font-size: 1.5rem;
-    font-weight: 800;
-    color: var(--cream);
+    gap: calc(8 * var(--s));
+    min-width: 0;
+    height: calc(32 * var(--s));
   }
-  .seat-meta {
+  .seat-name-box {
+    flex: 1 1 auto;
+    min-width: 0;
     display: flex;
-    flex-wrap: wrap;
-    gap: 0.1rem 0.5rem;
-    min-height: 1.4em;
-    font-size: 0.95rem;
-    color: var(--muted);
+    align-items: center;
+    gap: calc(8 * var(--s));
   }
-  .bet {
-    color: var(--pink);
+  .seat-name {
+    /* Only as wide as the name, so the disconnected icon sits right after it; the timer is pushed to the end. */
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: calc(24 * var(--s));
     font-weight: 700;
-  }
-  .status {
     color: var(--cream);
-    font-weight: 700;
-    text-transform: uppercase;
   }
   .away-mark {
-    color: #ff8a9b;
-    font-weight: 700;
+    flex: none;
+    display: flex;
+    color: #ff9f43;
+  }
+  .away-mark svg {
+    width: calc(24 * var(--s));
+    height: calc(24 * var(--s));
+    fill: currentColor;
+    stroke: currentColor;
+    stroke-width: 2.4;
+    stroke-linecap: round;
+  }
+  .away-mark path {
+    fill: none;
   }
   .turn-timer {
-    display: flex;
-    justify-content: space-between;
-    align-items: baseline;
-    color: var(--pink);
+    flex: none;
+    margin-left: auto;
+    font-size: calc(26 * var(--s));
     font-weight: 800;
+    color: var(--pink);
   }
-  .turn-timer strong {
-    font-size: 1.6rem;
-  }
-  .turn-timer[data-frozen="true"] strong {
+  .turn-timer[data-frozen="true"] {
     opacity: 0.7;
+  }
+  .seat-chips {
+    box-sizing: border-box;
+    width: 100%;
+    height: calc(52 * var(--s));
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #17102a;
+    border: calc(2 * var(--s)) solid #3a2856;
+    border-radius: calc(12 * var(--s));
+    font-size: calc(26 * var(--s));
+    font-weight: 800;
+    color: var(--cream);
+  }
+  .chips-label {
+    color: var(--pink);
+  }
+  .seat.turn .seat-chips {
+    background: var(--pink);
+    border-color: var(--pink);
+    color: #1a0b22;
+  }
+  .seat.turn .chips-label {
+    color: #1a0b22;
+  }
+  .seat.selected .seat-chips {
+    /* The seat whose panel is open. */
+    border-color: var(--cream);
+  }
+  .seat-panel {
+    /* Just below its seat (above it for the bottom row), placed by seatPanelRect() in gameState.ts. */
+    position: absolute;
+    z-index: 4;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: calc(10 * var(--s));
+    padding: calc(12 * var(--s));
+    background: var(--cream);
+    border-radius: calc(14 * var(--s));
+    box-shadow: 0 calc(8 * var(--s)) calc(24 * var(--s)) rgb(0 0 0 / 45%);
+  }
+  .seat-panel button {
+    box-sizing: border-box;
+    height: 100%;
+    padding: 0 calc(18 * var(--s));
+    border-radius: calc(10 * var(--s));
+    font: inherit;
+    font-size: calc(22 * var(--s));
+    font-weight: 800;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .seat-panel button:focus-visible {
+    outline: calc(3 * var(--s)) solid #1a0b22;
+    outline-offset: calc(2 * var(--s));
+  }
+  .panel-kick {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border: 0;
+    background: #c2185b;
+    color: #fff;
+  }
+  .panel-kick:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .panel-cancel {
+    flex: none;
+    border: calc(2 * var(--s)) solid #1a0b22;
+    background: transparent;
+    color: #1a0b22;
+  }
+  .seat.muted .seat-name,
+  .seat.muted .seat-chips {
+    color: var(--muted);
   }
 </style>

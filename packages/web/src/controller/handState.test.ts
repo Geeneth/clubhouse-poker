@@ -5,11 +5,16 @@ import {
   amountToCall,
   applyError,
   applyView,
-  clampAmount,
+  betButton,
+  betSlider,
   emptyHand,
-  quickAmounts,
+  footerFor,
+  waitingText,
   sizedAction,
   simpleButtons,
+  sliderPercent,
+  sliderStops,
+  turnControls,
 } from "./handState";
 
 function player(id: string, stack: number, bet = 0): TablePlayerView {
@@ -130,32 +135,6 @@ describe("buttons and amounts", () => {
     expect(sizedAction([{ type: "fold" }])).toBeNull();
   });
 
-  it("clamps to the legal range and whole chips", () => {
-    expect(clampAmount(5, 40, 990)).toBe(40);
-    expect(clampAmount(5000, 40, 990)).toBe(990);
-    expect(clampAmount(100.6, 40, 990)).toBe(101);
-    expect(clampAmount(NaN, 40, 990)).toBe(40);
-  });
-
-  it("makes quick amounts that are always inside the range", () => {
-    const v = view({ legal, pot: 0 });
-    const sized = sizedAction(legal)!;
-    const q = quickAmounts(v, sized);
-    expect(q.map((x) => x.id)).toEqual(["min", "half", "pot", "allIn"]);
-    expect(q[0]!.amount).toBe(40);
-    // pot = 30 in the middle, 10 to call: pot-size raise to 20 + 40 = 60; half = 20 + 20 = 40
-    expect(q[1]!.amount).toBe(40);
-    expect(q[2]!.amount).toBe(60);
-    expect(q[3]!.amount).toBe(990);
-    for (const x of q) expect(x.amount).toBeGreaterThanOrEqual(40);
-  });
-
-  it("clamps quick amounts that fall outside a short range", () => {
-    const v = view({ legal: [{ type: "bet", min: 20, max: 30 }], currentBet: 0, pot: 400 });
-    const q = quickAmounts(v, sizedAction(v.legalActions)!);
-    expect(q.map((x) => x.amount)).toEqual([20, 30, 30, 30]);
-  });
-
   it("works out the amount to call", () => {
     expect(amountToCall(view({ legal }))).toBe(10);
     expect(amountToCall(view({ toAct: "you" }))).toBe(10);
@@ -164,5 +143,130 @@ describe("buttons and amounts", () => {
   it("sends the turnId of the view with an action", () => {
     expect(actMessage(view({ legal }), { type: "raise", amount: 60 })).toEqual({ type: "act", action: { type: "raise", amount: 60 }, turnId: 3 });
     expect(actMessage(view({ turnId: null }), { type: "fold" })).toEqual({ type: "act", action: { type: "fold" } });
+  });
+});
+
+describe("bet slider (CLB-101)", () => {
+  it("runs from the minimum raise to all-in in big-blind steps, ending on all-in", () => {
+    expect(sliderStops(40, 100, 20)).toEqual([40, 60, 80, 100]);
+    expect(sliderStops(40, 990, 20).slice(0, 3)).toEqual([40, 60, 80]);
+    expect(sliderStops(40, 990, 20).at(-1)).toBe(990);
+    expect(sliderStops(40, 990, 20).at(-2)).toBe(980);
+    // All-in that isn't a whole number of steps away is still the top stop.
+    expect(sliderStops(40, 95, 20)).toEqual([40, 60, 80, 95]);
+    // A broken step never loops forever.
+    expect(sliderStops(40, 43, 0)).toEqual([40, 41, 42, 43]);
+  });
+
+  it("every stop is legal: inside the server's range, rising, one big blind apart except the last", () => {
+    const s = betSlider(legal, 20)!;
+    expect(s).toMatchObject({ type: "raise", min: 40, max: 990 });
+    expect(s.stops[0]).toBe(40);
+    expect(s.stops.at(-1)).toBe(990);
+    for (let i = 1; i < s.stops.length; i++) {
+      expect(s.stops[i]!).toBeGreaterThan(s.stops[i - 1]!);
+      expect(s.stops[i]!).toBeLessThanOrEqual(990);
+      if (i < s.stops.length - 1) expect(s.stops[i]! - s.stops[i - 1]!).toBe(20);
+    }
+  });
+
+  it("labels the button with exactly the amount it sends", () => {
+    const raise = betSlider(legal, 20)!;
+    expect(betButton(raise, 0)).toEqual({ testid: "act-raise", label: "Raise to 40", action: { type: "raise", amount: 40 } });
+    expect(betButton(raise, 3)).toEqual({ testid: "act-raise", label: "Raise to 100", action: { type: "raise", amount: 100 } });
+    expect(betButton(raise, raise.stops.length - 1)).toEqual({ testid: "act-raise", label: "All-in 990", action: { type: "raise", amount: 990 } });
+    const bet = betSlider([{ type: "check" }, { type: "bet", min: 20, max: 500 }, { type: "allIn", amount: 500 }], 20)!;
+    expect(betButton(bet, 1)).toEqual({ testid: "act-bet", label: "Bet 40", action: { type: "bet", amount: 40 } });
+    expect(betButton(bet, bet.stops.length - 1).label).toBe("All-in 500");
+    for (let i = 0; i < raise.stops.length; i++) {
+      const b = betButton(raise, i);
+      const amount = (b.action as { amount: number }).amount;
+      expect(b.label.endsWith(` ${amount}`)).toBe(true);
+    }
+  });
+
+  it("keeps an out-of-range stop on the slider", () => {
+    const s = betSlider(legal, 20)!;
+    expect(betButton(s, -3).label).toBe("Raise to 40");
+    expect(betButton(s, 9999).label).toBe("All-in 990");
+    expect(betButton(s, NaN).label).toBe("Raise to 40");
+  });
+
+  it("fills the track up to the thumb", () => {
+    const s = betSlider([{ type: "bet", min: 20, max: 60 }], 20)!;
+    expect(sliderPercent(s, 0)).toBe(0);
+    expect(sliderPercent(s, 1)).toBe(50);
+    expect(sliderPercent(s, 2)).toBe(100);
+  });
+
+  it("shows the slider, Fold and Call, and no separate all-in button when a raise is legal", () => {
+    const c = turnControls(legal, 20);
+    expect(c.slider).not.toBeNull();
+    expect(c.allIn).toBeNull();
+    expect(c.fold?.label).toBe("Fold");
+    expect(c.checkCall).toEqual({ testid: "act-call", label: "Call 10", action: { type: "call" } });
+    expect(turnControls([{ type: "fold" }, { type: "check" }, { type: "bet", min: 20, max: 500 }], 20).checkCall?.label).toBe("Check");
+  });
+
+  it("hides the slider and offers All-in when the stack only reaches the minimum raise", () => {
+    // Stack below the minimum raise: the server sends no raise at all.
+    const short = turnControls([{ type: "fold" }, { type: "call", amount: 20 }, { type: "allIn", amount: 30 }], 20);
+    expect(short.slider).toBeNull();
+    expect(short.allIn).toEqual({ testid: "act-allIn", label: "All-in 30", action: { type: "allIn" } });
+    expect(short.checkCall?.label).toBe("Call 20");
+    // Stack exactly the minimum raise: a one-stop slider would be pointless.
+    const exact = turnControls([{ type: "fold" }, { type: "call", amount: 20 }, { type: "raise", min: 40, max: 40 }, { type: "allIn", amount: 30 }], 20);
+    expect(exact.slider).toBeNull();
+    expect(exact.allIn?.label).toBe("All-in 30");
+  });
+
+  it("shows only Fold and Call when the raise wasn't reopened", () => {
+    const c = turnControls([{ type: "fold" }, { type: "call", amount: 50 }], 20);
+    expect(c).toEqual({ slider: null, allIn: null, fold: { testid: "act-fold", label: "Fold", action: { type: "fold" } }, checkCall: { testid: "act-call", label: "Call 50", action: { type: "call" } } });
+  });
+});
+
+describe("footerFor (CLB-100 waiting screen)", () => {
+  const folded = (v: PlayerView, status: TablePlayerView["status"]): PlayerView => ({
+    ...v,
+    table: { ...v.table, players: v.table.players.map((p) => (p.id === "me" ? { ...p, status } : p)) },
+  });
+
+  it("is your turn with your actions when you're up", () => {
+    expect(footerFor(view({ legal }))).toEqual({ kind: "myTurn", turnName: "me", myBet: 10 });
+  });
+
+  it("waits for whoever has the turn, with your bet this round", () => {
+    const f = footerFor(view({ toAct: "you" }));
+    expect(f).toEqual({ kind: "waiting", turnName: "you", myBet: 10 });
+    expect(waitingText(f)).toEqual({ lead: "Waiting for ", name: "you" });
+  });
+
+  it("follows the turn as it moves", () => {
+    expect(footerFor(view({ toAct: "you" })).turnName).toBe("you");
+    expect(footerFor(view({ toAct: "me" })).kind).toBe("myTurn");
+  });
+
+  it("says just 'Waiting…' between turns", () => {
+    const f = footerFor(view({ toAct: null, turnId: null }));
+    expect(f.kind).toBe("waiting");
+    expect(waitingText(f)).toEqual({ lead: "Waiting…", name: null });
+  });
+
+  it("shows folded and all-in in place of the waiting box", () => {
+    expect(footerFor(folded(view({ toAct: "you" }), "folded")).kind).toBe("folded");
+    expect(footerFor(folded(view({ toAct: "you" }), "allIn")).kind).toBe("allIn");
+  });
+
+  it("shows paused over waiting, folded and all-in, but keeps your own turn (its buttons show the pause)", () => {
+    expect(footerFor(view({ toAct: "you", paused: true })).kind).toBe("paused");
+    expect(footerFor(folded(view({ toAct: "you", paused: true }), "folded")).kind).toBe("paused");
+    expect(footerFor(folded(view({ toAct: "you", paused: true }), "allIn")).kind).toBe("paused");
+    expect(footerFor(view({ legal, paused: true })).kind).toBe("myTurn");
+  });
+
+  it("has no bet for a player who isn't seated in the view", () => {
+    const v = view({ toAct: "you" });
+    expect(footerFor({ ...v, playerId: "ghost" }).myBet).toBe(0);
   });
 });

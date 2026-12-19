@@ -211,36 +211,87 @@ export function sizedAction(actions: readonly LegalActionView[]): SizedAction | 
   return null;
 }
 
-/** Keep a typed or dragged amount a whole number inside the legal range. */
-export function clampAmount(value: number, min: number, max: number): number {
-  if (!Number.isFinite(value)) return min;
-  return Math.min(max, Math.max(min, Math.round(value)));
+/**
+ * The bet slider on your own turn (CLB-101). Its stops run from the minimum legal bet or raise up in
+ * steps of the big blind, and the last stop is always all-in (the most the server allows), even when
+ * that isn't a whole number of steps away. The amounts are what the server sent; this only picks one.
+ */
+export interface BetSlider {
+  readonly type: "bet" | "raise";
+  readonly min: number;
+  readonly max: number;
+  /** Every amount the slider can land on, lowest first; the last is `max` (all-in). */
+  readonly stops: readonly number[];
 }
 
-export interface QuickAmount {
-  readonly id: "min" | "half" | "pot" | "allIn";
-  readonly label: string;
-  readonly amount: number;
+/** The amounts from min to max in steps of `step`, always ending on max. */
+export function sliderStops(min: number, max: number, step: number): number[] {
+  const size = Number.isFinite(step) && step >= 1 ? Math.floor(step) : 1;
+  const out: number[] = [];
+  for (let n = min; n < max; n += size) out.push(n);
+  out.push(max);
+  return out;
 }
 
 /**
- * The quick buttons, each already clamped to the legal range. A pot-sized raise is the usual
- * convention: call first, then raise by the pot as it would stand. It is only a shortcut: the
- * server still checks the amount.
+ * The slider, or null when there's nothing to size: no bet or raise is legal, or the player's stack
+ * only reaches the minimum raise (then the only bigger move is all-in, shown as one button).
  */
-export function quickAmounts(view: PlayerView, sized: SizedAction): QuickAmount[] {
-  const pot = potSize(view);
-  const mine = me(view);
-  const call = sized.type === "raise" ? Math.max(0, view.table.currentBet - (mine?.bet ?? 0)) : 0;
-  const base = sized.type === "raise" ? view.table.currentBet : 0;
-  const potTotal = pot + call;
-  const clamp = (n: number) => clampAmount(n, sized.min, sized.max);
-  return [
-    { id: "min", label: "Min", amount: sized.min },
-    { id: "half", label: "½ pot", amount: clamp(base + potTotal / 2) },
-    { id: "pot", label: "Pot", amount: clamp(base + potTotal) },
-    { id: "allIn", label: "All-in", amount: sized.max },
-  ];
+export function betSlider(actions: readonly LegalActionView[], bigBlind: number): BetSlider | null {
+  const sized = sizedAction(actions);
+  if (!sized || sized.max <= sized.min) return null;
+  return { type: sized.type, min: sized.min, max: sized.max, stops: sliderStops(sized.min, sized.max, bigBlind) };
+}
+
+/** A button on your own turn: what it says and exactly what it sends. */
+export interface TurnButton {
+  readonly testid: string;
+  readonly label: string;
+  readonly action: PlayerAction;
+}
+
+/**
+ * The big pink button for the slider at stop `index`: "Bet 40" or "Raise to 40", and "All-in 990" at
+ * the top. The label's number is always the amount sent.
+ */
+export function betButton(slider: BetSlider, index: number): TurnButton {
+  const i = Math.min(slider.stops.length - 1, Math.max(0, Number.isFinite(index) ? Math.round(index) : 0));
+  const amount = slider.stops[i]!;
+  const label = amount === slider.max ? `All-in ${amount}` : slider.type === "bet" ? `Bet ${amount}` : `Raise to ${amount}`;
+  return { testid: `act-${slider.type}`, label, action: { type: slider.type, amount } };
+}
+
+/** What your own turn shows, from the legal actions the server sent. */
+export interface TurnControls {
+  readonly slider: BetSlider | null;
+  /**
+   * The big pink button when there's no slider: all-in, when the player can only call or go all-in.
+   * Null when there's a slider (its button comes from betButton) or all-in isn't legal.
+   */
+  readonly allIn: TurnButton | null;
+  readonly fold: TurnButton | null;
+  /** "Check" or "Call 20". */
+  readonly checkCall: TurnButton | null;
+}
+
+export function turnControls(actions: readonly LegalActionView[], bigBlind: number): TurnControls {
+  const slider = betSlider(actions, bigBlind);
+  let allIn: TurnButton | null = null;
+  let fold: TurnButton | null = null;
+  let checkCall: TurnButton | null = null;
+  for (const b of simpleButtons(actions)) {
+    const button = { testid: `act-${b.kind}`, label: b.label, action: b.action };
+    if (b.kind === "fold") fold = button;
+    else if (b.kind === "check" || b.kind === "call") checkCall = button;
+    else if (b.kind === "allIn" && slider === null) allIn = button;
+  }
+  return { slider, allIn, fold, checkCall };
+}
+
+/** How far along the slider a stop is, 0 to 100, for the pink fill. */
+export function sliderPercent(slider: BetSlider, index: number): number {
+  const last = slider.stops.length - 1;
+  return last <= 0 ? 100 : (Math.min(last, Math.max(0, index)) / last) * 100;
 }
 
 /** The message for an action, carrying the turnId of the view the player was looking at. */
@@ -251,4 +302,37 @@ export function rebuyMessage(): { type: "rebuy" } {
 export function actMessage(view: PlayerView, action: PlayerAction): ActMessage {
   const turnId = view.table.turnId;
   return turnId === null ? { type: "act", action } : { type: "act", action, turnId };
+}
+
+/**
+ * What goes at the bottom of the in-hand screen, under the cards, pot and boxes (CLB-100). Your own
+ * turn shows the actions; otherwise one message box: paused first, then folded or all-in, else who
+ * the game is waiting for.
+ */
+export type FooterKind = "myTurn" | "paused" | "folded" | "allIn" | "waiting";
+
+export interface Footer {
+  readonly kind: FooterKind;
+  /** Whose turn it is, or null between turns (dealing, showdown). */
+  readonly turnName: string | null;
+  /** The chips this player has put in on the current betting round. */
+  readonly myBet: number;
+}
+
+export function footerFor(view: PlayerView): Footer {
+  const turnName = nameOf(view, view.table.toAct);
+  const myBet = me(view)?.bet ?? 0;
+  const mode = handMode(view);
+  let kind: FooterKind;
+  if (isMyTurn(view) && mode === "playing") kind = "myTurn";
+  else if (view.table.paused) kind = "paused";
+  else if (mode === "folded") kind = "folded";
+  else if (mode === "allIn") kind = "allIn";
+  else kind = "waiting";
+  return { kind, turnName, myBet };
+}
+
+/** The pieces of "Waiting for NAME" (the name is shown in pink), or a plain line between turns. */
+export function waitingText(footer: Footer): { lead: string; name: string | null } {
+  return footer.turnName === null ? { lead: "Waiting…", name: null } : { lead: "Waiting for ", name: footer.turnName };
 }

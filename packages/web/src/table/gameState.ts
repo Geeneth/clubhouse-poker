@@ -35,10 +35,10 @@ export interface PotLabel {
   readonly eligible: readonly string[];
 }
 
-/** "Main pot", then "Side pot 1", "Side pot 2", ... from the server's pots (main pot first). */
+/** "Main pot", then "Side pot" (or "Side pot 1", "Side pot 2", ... when there are several), main pot first. */
 export function potLabels(pots: readonly PotView[]): PotLabel[] {
   return pots.map((pot, i) => ({
-    label: i === 0 ? "Main pot" : `Side pot ${i}`,
+    label: i === 0 ? "Main pot" : pots.length === 2 ? "Side pot" : `Side pot ${i}`,
     amount: pot.amount,
     eligible: pot.eligible,
   }));
@@ -158,8 +158,166 @@ export function resultDisplay(result: HandResultView, names: ReadonlyMap<string,
   return { handNumber: result.handNumber, endedBy: result.endedBy, headline, pots, hands, returned };
 }
 
-/** Seats laid out round an ellipse, as percentages of the table area; seat 0 at the bottom, clockwise. */
-export function seatPosition(index: number, count: number): { x: number; y: number } {
-  const angle = Math.PI / 2 + (2 * Math.PI * index) / Math.max(1, count);
-  return { x: 50 + 42 * Math.cos(angle), y: 50 + 40 * Math.sin(angle) };
+// ---- Table layout (CLB-104). Everything is in design px on a 1920x1080 screen; the page multiplies by
+// one scale factor, so the layout is the same shape (and never overlaps) at 1440x900 too.
+
+/** The table area under the top bar, in design px. */
+export const STAGE = { width: 1920, height: 1016 } as const;
+/** Height of the top bar above the table area, in design px (STAGE.height + TOP_BAR = 1080). */
+export const TOP_BAR = 64;
+/** The oval: 1420x720, centred across, slightly below the middle of the screen. */
+export const OVAL = { cx: 960, cy: 508, rx: 710, ry: 360 } as const;
+/** A seat (cards, name row, chips box) from CLB-102. */
+export const SEAT = { width: 240, height: 240 } as const;
+/** Community cards: 132x184 with a 16px gap. */
+export const BOARD_CARD = { width: 132, height: 184, gap: 16 } as const;
+/** A bet pill's height, and the widest one the layout leaves room for ("999,999" with the chip icon). */
+export const BET_PILL = { height: 40, maxWidth: 200, gap: 10 } as const;
+
+export interface Rect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+const BOARD_WIDTH = 5 * BOARD_CARD.width + 4 * BOARD_CARD.gap;
+/**
+ * The board, pot and side pot line (or the hand result), centred in the oval. The pot line is 52px heavy
+ * and the side pot line 22px, under the cards; the hand result takes their place and may use all of it.
+ */
+export const MIDDLE: Rect = { x: OVAL.cx - BOARD_WIDTH / 2, y: 368, width: BOARD_WIDTH, height: 280 };
+
+export type SeatSide = "top" | "bottom" | "left" | "right";
+
+export interface SeatSlot {
+  /** The seat's centre. */
+  readonly x: number;
+  readonly y: number;
+  readonly side: SeatSide;
+  /** Where the bet pill goes, between the seat and the centre: its anchor point and which way it grows. */
+  readonly bet: { readonly x: number; readonly y: number; readonly anchor: "top" | "bottom" | "left" | "right" };
+}
+
+/** How many seats go along the top, down each side and along the bottom, for 2 to 8 players. */
+const ROWS: Record<number, { top: number; sides: boolean; bottom: number }> = {
+  1: { top: 0, sides: false, bottom: 1 },
+  2: { top: 1, sides: false, bottom: 1 },
+  3: { top: 2, sides: false, bottom: 1 },
+  4: { top: 1, sides: true, bottom: 1 },
+  5: { top: 2, sides: true, bottom: 1 },
+  6: { top: 2, sides: true, bottom: 2 },
+  7: { top: 3, sides: true, bottom: 2 },
+  8: { top: 3, sides: true, bottom: 3 },
+};
+/** Seat centres across a row of 1, 2 or 3 seats. */
+const ROW_X: Record<number, number[]> = { 1: [960], 2: [780, 1140], 3: [620, 960, 1300] };
+
+/** The y of the oval's edge at `x`, above (-1) or below (+1) the centre. */
+const edgeY = (x: number, dir: -1 | 1) => OVAL.cy + dir * OVAL.ry * Math.sqrt(1 - ((x - OVAL.cx) / OVAL.rx) ** 2);
+
+function slot(x: number, y: number, side: SeatSide): SeatSlot {
+  const halfW = SEAT.width / 2, halfH = SEAT.height / 2;
+  const bet =
+    side === "top" ? { x, y: y + halfH + BET_PILL.gap, anchor: "top" as const }
+    : side === "bottom" ? { x, y: y - halfH - BET_PILL.gap, anchor: "bottom" as const }
+    : side === "left" ? { x: x + halfW + BET_PILL.gap, y, anchor: "left" as const }
+    : { x: x - halfW - BET_PILL.gap, y, anchor: "right" as const };
+  return { x, y, side, bet };
+}
+
+/**
+ * Where each of `count` seats sits, in seat order: seat 0 in the bottom row, then clockwise (along the
+ * bottom to the left, up the left side, along the top, down the right side). With 8 players that is 3
+ * along the top, 1 on each side and 3 along the bottom. Top and bottom seats sit on the oval's edge.
+ */
+export function seatLayout(count: number): SeatSlot[] {
+  const rows = ROWS[Math.min(8, Math.max(1, count))]!;
+  const bottom = [...ROW_X[rows.bottom]!].reverse().map((x) => slot(x, edgeY(x, 1), "bottom"));
+  const top = rows.top ? ROW_X[rows.top]!.map((x) => slot(x, edgeY(x, -1), "top")) : [];
+  const left = rows.sides ? [slot(OVAL.cx - OVAL.rx, OVAL.cy, "left")] : [];
+  const right = rows.sides ? [slot(OVAL.cx + OVAL.rx, OVAL.cy, "right")] : [];
+  const ring = [...bottom, ...left, ...top, ...right];
+  // Start from the middle of the bottom row, so seat 0 is at the bottom centre when there is one.
+  const start = Math.floor(rows.bottom / 2);
+  return [...ring.slice(start), ...ring.slice(0, start)].slice(0, count);
+}
+
+/** A seat's box. */
+export const seatRect = (s: SeatSlot): Rect => ({ x: s.x - SEAT.width / 2, y: s.y - SEAT.height / 2, width: SEAT.width, height: SEAT.height });
+
+/** The box a bet pill of `width` takes up at a seat. */
+export function betRect(s: SeatSlot, width: number = BET_PILL.maxWidth): Rect {
+  const { x, y, anchor } = s.bet, h = BET_PILL.height;
+  if (anchor === "top") return { x: x - width / 2, y, width, height: h };
+  if (anchor === "bottom") return { x: x - width / 2, y: y - h, width, height: h };
+  if (anchor === "left") return { x, y: y - h / 2, width, height: h };
+  return { x: x - width, y: y - h / 2, width, height: h };
+}
+
+/** The host's seat panel (CLB-103): "Kick NAME" and "Cancel" on a small cream card. */
+export const SEAT_PANEL = { width: 360, height: 76, gap: 12, margin: 16 } as const;
+
+/**
+ * Where a seat's panel goes: just below the seat, or just above it when there is no room below (the
+ * bottom row), slid sideways if needed, so it always stays inside the table area.
+ */
+export function seatPanelRect(s: SeatSlot): Rect & { readonly placement: "below" | "above" } {
+  const { width, height, gap, margin } = SEAT_PANEL;
+  const below = s.y + SEAT.height / 2 + gap;
+  const fitsBelow = below + height <= STAGE.height - margin;
+  const y = fitsBelow ? below : Math.max(margin, s.y - SEAT.height / 2 - gap - height);
+  const x = Math.min(Math.max(margin, s.x - width / 2), STAGE.width - margin - width);
+  return { x, y, width, height, placement: fitsBelow ? "below" : "above" };
+}
+
+/** The seat button's accessible name: "Options for Ada". */
+export const seatOptionsLabel = (nickname: string): string => `Options for ${nickname}`;
+
+/** Whether two boxes overlap (touching edges don't count). */
+export const overlaps = (a: Rect, b: Rect): boolean =>
+  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+/** "1,240". */
+export const formatChips = (n: number): string => n.toLocaleString("en-US");
+
+/** "Main pot 1,000 · Side pot 240" (side pots numbered when there are several), or null with no side pot. */
+export function sidePotLine(pots: readonly PotView[]): string | null {
+  if (pots.length < 2) return null;
+  return potLabels(pots).map((p) => `${p.label} ${formatChips(p.amount)}`).join(" · ");
+}
+
+/** What the seat's two card slots show: card backs, empty dashed outlines (no cards), or the shown hand. */
+export type SeatCards =
+  | { readonly kind: "backs" }
+  | { readonly kind: "empty" }
+  | { readonly kind: "faceUp"; readonly hole: readonly CardView[]; readonly handName: string };
+
+export interface SeatDisplay {
+  readonly cards: SeatCards;
+  /** The pink "ALL IN" banner across the cards. */
+  readonly allInBanner: boolean;
+  /** The chips box: the stack, or a word ("All in", "Out") instead of it. */
+  readonly chips: { readonly kind: "amount"; readonly amount: number } | { readonly kind: "label"; readonly text: "All in" | "Out" };
+  /** Name and chips muted (folded while the hand is played). */
+  readonly muted: boolean;
+  /** The whole seat faded (busted). */
+  readonly out: boolean;
+}
+
+/**
+ * How one seat looks, from the table view and the hand result (if it is this hand's). Face-up cards come
+ * only from the result's revealed hands, which the server sends to the table only at showdown.
+ */
+export function seatDisplay(player: TablePlayerView, view: Pick<TableView, "stage">, display: ResultDisplay | null): SeatDisplay {
+  const status = statusText(player, view);
+  const shown = display?.endedBy === "showdown" ? display.hands.find((h) => h.playerId === player.id) : undefined;
+  const cards: SeatCards = shown
+    ? { kind: "faceUp", hole: shown.hole, handName: shown.category.toUpperCase() }
+    : player.status === "folded" || status === "Out"
+      ? { kind: "empty" }
+      : { kind: "backs" };
+  const chips: SeatDisplay["chips"] =
+    status === "All-in" ? { kind: "label", text: "All in" } : status === "Out" ? { kind: "label", text: "Out" } : { kind: "amount", amount: player.stack };
+  return { cards, allInBanner: status === "All-in", chips, muted: seatFolded(player, view), out: status === "Out" };
 }

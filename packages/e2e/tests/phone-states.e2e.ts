@@ -88,7 +88,8 @@ test("folded and all-in each have their own screen, and every hand ends with who
   const shover = await whoseTurn(pages);
   await expect(shover.getByTestId("state-folded")).toHaveCount(0);
   await expect(shover.getByTestId("state-allin")).toHaveCount(0);
-  await shover.getByTestId("quick-allIn").click();
+  await shover.getByTestId("amount-range").press("End");
+  await expect(shover.getByTestId("act-raise")).toHaveText(/^All-in \d+$/);
   await shover.getByTestId("act-raise").click();
   await expect(shover.getByTestId("state-allin")).toContainText("You're all-in");
   await expect(shover.getByTestId("state-folded")).toHaveCount(0);
@@ -133,7 +134,7 @@ test("busted: 'You're out', a rebuy, the table without hole cards, then back in 
   const busted = () => Promise.all(pages.map((p) => p.getByTestId("spectator").isVisible())).then((v) => v.findIndex(Boolean));
   for (let hand = 1; hand <= 8 && (await busted()) < 0; hand++) {
     const first = await whoseTurn(pages);
-    await first.getByTestId("quick-allIn").click();
+    await first.getByTestId("amount-range").press("End");
     await first.getByTestId("act-raise").click();
     const second = await whoseTurn(pages.filter((p) => p !== first));
     await second.getByTestId(await second.getByTestId("act-call").count() ? "act-call" : "act-allIn").click();
