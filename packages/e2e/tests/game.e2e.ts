@@ -146,6 +146,16 @@ async function expectNoOverlap(page: Page, seats: number) {
     const apart = b.right <= middle!.x + 1 || middle!.x + middle!.width <= b.left + 1 || b.bottom <= middle!.y + 1 || middle!.y + middle!.height <= b.top + 1;
     expect(apart, "a seat covers the pot and board").toBe(true);
   }
+  // Bet pills sit between their seat and the centre: they never cover a seat, the board and pot, or each other.
+  const pills = await page.getByTestId("seat-bet").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON() as { left: number; right: number; top: number; bottom: number }));
+  const clear = (a: { left: number; right: number; top: number; bottom: number }, b: { left: number; right: number; top: number; bottom: number }) =>
+    a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1;
+  const middleBox = { left: middle!.x, right: middle!.x + middle!.width, top: middle!.y, bottom: middle!.y + middle!.height };
+  for (let i = 0; i < pills.length; i++) {
+    expect(clear(pills[i]!, middleBox), `bet pill ${i} covers the board and pot`).toBe(true);
+    for (const b of boxes) expect(clear(pills[i]!, b), `bet pill ${i} covers a seat`).toBe(true);
+    for (let j = i + 1; j < pills.length; j++) expect(clear(pills[i]!, pills[j]!), `bet pills ${i} and ${j} overlap`).toBe(true);
+  }
   // A PAUSED or waiting-for-rebuy banner never covers a seat.
   for (const id of ["paused-banner", "waiting-rebuy"]) {
     const banner = page.getByTestId(id);
@@ -222,10 +232,13 @@ test("8 players: a side pot on the flop, then PAUSED freezes the clocks", async 
   await expect(page.getByTestId("board-card")).toHaveCount(3);
   await expect(page.getByTestId("pot")).toHaveCount(view().pots.length);
   await expect(page.getByTestId("pot").nth(0)).toHaveAttribute("data-label", "Main pot");
-  await expect(page.getByTestId("pot").nth(1)).toHaveAttribute("data-label", "Side pot 1");
-  const amounts = await page.getByTestId("pot").locator("strong").allTextContents();
-  expect(amounts.map(Number)).toEqual(view().pots.map((p) => p.amount));
-  expect(amounts.map(Number).reduce((a, b) => a + b, 0)).toBe(view().pot);
+  await expect(page.getByTestId("pot").nth(1)).toHaveAttribute("data-label", view().pots.length === 2 ? "Side pot" : "Side pot 1");
+  const amounts = (await page.getByTestId("pot").locator("strong").allTextContents()).map((a) => Number(a.replace(/,/g, "")));
+  expect(amounts).toEqual(view().pots.map((p) => p.amount));
+  expect(amounts.reduce((a, b) => a + b, 0)).toBe(view().pot);
+  // The side pot line under the pot: "Main pot 1,000 · Side pot 240".
+  const labels = view().pots.map((p, i) => (i === 0 ? "Main pot" : view().pots.length === 2 ? "Side pot" : `Side pot ${i}`));
+  await expect(page.getByTestId("pots")).toHaveText(view().pots.map((p, i) => `${labels[i]} ${p.amount.toLocaleString("en-US")}`).join(" · "));
   await expect(page.locator('[data-testid="seat"][data-status="allIn"]').getByTestId("seat-status").first()).toHaveText("All-in");
   await expect(page.locator('[data-testid="seat"][data-status="folded"]').first()).toBeVisible().catch(() => undefined);
   await expectNoOverlap(page, 8);
@@ -314,10 +327,11 @@ test("3 players: a showdown result stays on the table until the next hand, and t
   const result = page.getByTestId("hand-result");
   await expect(result).toBeVisible();
   await expect(result).toHaveAttribute("data-ended-by", "showdown");
-  await expect(page.getByTestId("result-hand").first()).toBeVisible();
-  expect(await page.getByTestId("result-category").first().textContent()).toMatch(/^[A-Z][a-z]+( [a-z]+)*$/);
-  await expect(page.getByTestId("result-cards").first().locator(".mini")).toHaveCount(5);
+  // The shown hands are face up on their seats, with the hand name (CLB-102); the result under the board says who won.
+  await expect(page.locator('[data-testid="seat"][data-cards="faceUp"]')).toHaveCount(2);
+  expect(await page.getByTestId("seat-hand-name").first().textContent()).toMatch(/^[A-Z]+( [A-Z]+)*$/);
   expect(await page.getByTestId("result-pot").count()).toBeGreaterThan(0);
+  await expect(page.getByTestId("pot-total")).toHaveCount(0);
   // Nobody still shows All-in or Folded once the hand is over.
   expect((await statusTexts(page)).filter((t) => /all-in|folded/i.test(t))).toEqual([]);
   await page.screenshot({ path: `${screenshots}/game-9-showdown-result-1920x1080.png` });
@@ -345,8 +359,8 @@ test("3 players: a win by folds names the winner and shows no cards", async ({ b
   await expect(result).toBeVisible();
   await expect(result).toHaveAttribute("data-ended-by", "fold");
   await expect(page.getByTestId("result-headline")).toContainText("everyone else folded");
-  await expect(page.getByTestId("result-hand")).toHaveCount(0);
-  await expect(page.getByTestId("result-cards")).toHaveCount(0);
+  await expect(page.locator('[data-testid="seat"][data-cards="faceUp"]')).toHaveCount(0);
+  await expect(page.getByTestId("seat-hole-card")).toHaveCount(0);
   expect((await statusTexts(page)).filter((t) => /all-in|folded/i.test(t))).toEqual([]);
   await page.screenshot({ path: `${screenshots}/game-11-fold-result-1920x1080.png` });
 
@@ -432,7 +446,7 @@ async function expectSeatNamesCut(page: Page) {
   return seats;
 }
 
-/** Result lines and seats don't overlap each other, and the result stays within the felt's middle column. */
+/** The result and the seats don't overlap, and the result stays within the felt's middle column. */
 async function expectResultClear(page: Page) {
   await settled(page);
   const result = (await page.getByTestId("hand-result").boundingBox())!;
@@ -441,36 +455,19 @@ async function expectResultClear(page: Page) {
     const apart = s.right <= result.x + 1 || result.x + result.width <= s.left + 1 || s.bottom <= result.y + 1 || result.y + result.height <= s.top + 1;
     expect(apart, "the result covers a seat").toBe(true);
   }
-  const rows = await page.getByTestId("result-hand").evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
-  for (let i = 0; i < rows.length; i++) {
-    for (let j = i + 1; j < rows.length; j++) {
-      const a = rows[i]!, b = rows[j]!;
-      expect(a.bottom <= b.top + 1 || b.bottom <= a.top + 1, `result rows ${i} and ${j} overlap`).toBe(true);
-    }
-  }
-  // The result sits inside the felt's middle (between the top and bottom seats), one line per hand, and doesn't scroll.
+  // The result sits inside the felt's middle (under the board, between the top and bottom seats) and doesn't scroll.
   const middle = (await page.locator(".middle").boundingBox())!;
   expect(result.x >= middle.x - 1 && result.x + result.width <= middle.x + middle.width + 1, "result is within the middle's width").toBe(true);
   expect(result.y >= middle.y - 1 && result.y + result.height <= middle.y + middle.height + 1, "result is within the middle's height").toBe(true);
-  const inside = await page.getByTestId("hand-result").evaluate((el) => {
-    const box = el.getBoundingClientRect();
-    return {
-      noScroll: el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1,
-      rowsInside: Array.from(el.querySelectorAll('[data-testid="result-hand"]')).every((r) => {
-        const b = r.getBoundingClientRect();
-        return b.top >= box.top - 1 && b.bottom <= box.bottom + 1 && b.left >= box.left - 1 && b.right <= box.right + 1 && b.height < 32;
-      }),
-    };
-  });
-  expect(inside.noScroll, "the result doesn't scroll or overflow").toBe(true);
-  expect(inside.rowsInside, "each hand is one line inside the result's border").toBe(true);
+  const noScroll = await page.getByTestId("hand-result").evaluate((el) => el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1);
+  expect(noScroll, "the result doesn't scroll or overflow").toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.documentElement.scrollHeight <= innerHeight)).toBe(true);
 }
 
 /** The seed for the 8-player long-names deal: hand 1 is an 8-hand showdown with one winner and lots of wide "10" cards. */
 const EIGHT_HAND_SEED = 212;
 
-test("8 players with 20-character names: seat names cut off with …, result names shrink then cut off, nothing overlaps on seats and on the result", async ({ browser }) => {
+test("8 players with 20-character names: seat names cut off with …, the result headline shrinks then cuts off, nothing overlaps at an 8-hand showdown", async ({ browser }) => {
   // A fixed deal (the server's seeded shuffle), so hand 1 is always the same 8-hand showdown with one winner.
   const server = await startSeededServer(EIGHT_HAND_SEED);
   const { page, context, phones } = await setUp(browser, LONG_NAMES, { stack: 1000, server });
@@ -494,13 +491,12 @@ test("8 players with 20-character names: seat names cut off with …, result nam
   const allIn: Policy = (_phone, legal) => (find(legal, "allIn") ? { type: "allIn" } : find(legal, "call") ? { type: "call" } : { type: "check" });
   await drive(phones, allIn, () => view().handNumber === 1 && view().stage === "complete", observer);
   await expect(page.getByTestId("hand-result")).toBeVisible();
-  await expect(page.getByTestId("result-hand")).toHaveCount(8);
+  await expect(page.locator('[data-testid="seat"][data-cards="faceUp"]')).toHaveCount(8);
   await expect(page.getByTestId("result-pot")).toHaveCount(1);
   for (const size of [{ width: 1920, height: 1080 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(size);
     await expectSeatNamesCut(page);
     await expectNamesFit(page, "result-headline", '[data-testid="hand-result"]');
-    await expectNamesFit(page, "result-name", '[data-testid="hand-result"]');
     await expectNoOverlap(page, 8);
     await expectResultClear(page);
     await page.screenshot({ path: `${screenshots}/game-${size.width === 1920 ? 14 : 15}-long-names-result-${size.width}x${size.height}.png` });
@@ -772,8 +768,8 @@ test("seat states: turn, blinds, folded, all in, disconnected, showdown and out,
     const live = phones.filter((p) => p.playerId !== folder);
     await drive(live, policy, () => view().handNumber === 1 && view().stage === "complete", observer);
     await expect(page.getByTestId("hand-result")).toHaveAttribute("data-ended-by", "showdown");
-    const shown = await page.getByTestId("result-hand").evaluateAll((els) =>
-      els.map((el) => ({ id: el.getAttribute("data-player")!, category: el.querySelector('[data-testid="result-category"]')!.textContent!.trim() })));
+    await observer.waitFor(() => observer.handResult?.result.handNumber === 1, "hand 1's result");
+    const shown = observer.handResult!.result.revealed.map((r) => ({ id: r.playerId, category: r.category.replace(/-/g, " ") }));
     expect(shown.length).toBeGreaterThanOrEqual(2);
     await expect(page.locator('[data-testid="seat"][data-cards="faceUp"]')).toHaveCount(shown.length);
     for (const hand of shown) {
@@ -798,3 +794,96 @@ test("seat states: turn, blinds, folded, all in, disconnected, showdown and out,
     await server.close();
   }
 });
+
+// ---- Table layout (CLB-104): the bigger board, the pot and bet pills round the oval, at both TV sizes. ----
+
+const SIZES = [{ width: 1920, height: 1080 }, { width: 1440, height: 900 }] as const;
+const callOrCheck: Policy = (_phone, legal) => (find(legal, "check") ? { type: "check" } : find(legal, "call") ? { type: "call" } : { type: "fold" });
+const shove: Policy = (_phone, legal) => (find(legal, "allIn") ? { type: "allIn" } : find(legal, "call") ? { type: "call" } : { type: "check" });
+
+/** Width and height of the first element matching `selector`, and the screen's scale (1 at 1920x1080). */
+const measure = (page: Page, selector: string) =>
+  page.locator(selector).first().evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return { width: r.width, height: r.height, scale: Math.min(innerWidth / 1920, innerHeight / 1080) };
+  });
+
+for (const count of [2, 5, 8]) {
+  test(`table layout, ${count} players: board, pot and bet pills at 1920x1080 and 1440x900, through to a showdown with every hand face up`, async ({ browser }) => {
+    test.setTimeout(90_000);
+    // A long pause after the hand, so the showdown stays up while it is measured at both sizes.
+    const server = await startSeededServer(104 + count, { nextHandDelayMs: 30_000 });
+    const { page, context, phones } = await setUp(browser, NAMES.slice(0, count), { stack: 1000, server });
+    try {
+      const observer = phones[0]!;
+      const view = () => observer.playerView!.view.table;
+      await observer.waitFor(() => observer.playerView !== null, "hand 1");
+
+      // Preflop: nothing dealt yet, so five dashed pink outlines; then everyone calls round to the big blind.
+      await expect(page.getByTestId("board-card")).toHaveCount(0);
+      await expect(page.getByTestId("board-slot")).toHaveCount(5);
+      expect((await page.getByTestId("board-slot").first().evaluate((el) => getComputedStyle(el).borderTopStyle))).toBe("dashed");
+      await drive(phones, callOrCheck, () => view().street === "preflop" && view().toAct === view().bigBlind && view().players.every((p) => p.bet > 0), observer);
+
+      // Every bet this round is a pill with the amount; the pot line adds them in. No side pot, so no side pot line.
+      const bets = view().players.map((p) => ({ id: p.id, bet: p.bet }));
+      await expect(page.getByTestId("seat-bet")).toHaveCount(count);
+      for (const b of bets) {
+        await expect(page.locator(`[data-testid="seat-bet"][data-player="${b.id}"]`).getByTestId("bet-amount")).toHaveText(b.bet.toLocaleString("en-US"));
+      }
+      await expect(page.getByTestId("pot-total")).toHaveText(`POT ${(view().pot + bets.reduce((a, b) => a + b.bet, 0)).toLocaleString("en-US")}`);
+      await expect(page.getByTestId("pots")).toHaveCount(0);
+      for (const size of SIZES) {
+        await page.setViewportSize(size);
+        await expectNoOverlap(page, count);
+        // Community card slots are 132x184 at 1920x1080 and scale with the screen; pills are 40 tall.
+        const slot = await measure(page, '[data-testid="board-slot"]');
+        expect(slot.width).toBeCloseTo(132 * slot.scale, 0);
+        expect(slot.height).toBeCloseTo(184 * slot.scale, 0);
+        const pill = await measure(page, '[data-testid="seat-bet"]');
+        expect(pill.height).toBeCloseTo(40 * pill.scale, 0);
+        await page.screenshot({ path: `${screenshots}/table-${count}p-1-bets-${size.width}x${size.height}.png` });
+      }
+      await page.setViewportSize(SIZES[0]);
+
+      // The big blind checks: the chips go to the pot, the pills clear and the flop is dealt.
+      await drive(phones, callOrCheck, () => view().street === "flop", observer);
+      await expect(page.getByTestId("seat-bet")).toHaveCount(0);
+      await expect(page.getByTestId("board-card")).toHaveCount(3);
+      await expect(page.getByTestId("board-slot")).toHaveCount(2);
+      await expect(page.getByTestId("pot-total")).toHaveText(`POT ${view().pot.toLocaleString("en-US")}`);
+      await expect(page.getByTestId("pots")).toHaveCount(0);
+      for (const size of SIZES) {
+        await page.setViewportSize(size);
+        await expectNoOverlap(page, count);
+        const card = await measure(page, '[data-testid="board-card"]');
+        expect(card.width).toBeCloseTo(132 * card.scale, 0);
+        const fonts = await page.locator('[data-testid="board-card"]').first().evaluate((el) => ({
+          rank: parseFloat(getComputedStyle(el.querySelector(".card-rank")!).fontSize),
+          suit: parseFloat(getComputedStyle(el.querySelector(".card-suit")!).fontSize),
+          pot: parseFloat(getComputedStyle(document.querySelector('[data-testid="pot-total"]')!).fontSize),
+        }));
+        expect(fonts.rank).toBeCloseTo(44 * card.scale, 0);
+        expect(fonts.suit).toBeCloseTo(76 * card.scale, 0);
+        expect(fonts.pot).toBeCloseTo(52 * card.scale, 0);
+        await page.screenshot({ path: `${screenshots}/table-${count}p-2-flop-${size.width}x${size.height}.png` });
+      }
+      await page.setViewportSize(SIZES[0]);
+
+      // Everyone goes all in: a showdown with every player's cards face up, and nothing overlaps.
+      await drive(phones, shove, () => view().handNumber === 1 && view().stage === "complete", observer);
+      await expect(page.getByTestId("hand-result")).toHaveAttribute("data-ended-by", "showdown");
+      await expect(page.locator('[data-testid="seat"][data-cards="faceUp"]')).toHaveCount(count);
+      await expect(page.getByTestId("seat-bet")).toHaveCount(0);
+      for (const size of SIZES) {
+        await page.setViewportSize(size);
+        await expectNoOverlap(page, count);
+        await expectResultClear(page);
+        await page.screenshot({ path: `${screenshots}/table-${count}p-3-showdown-${size.width}x${size.height}.png` });
+      }
+    } finally {
+      await context.close();
+      await server.close();
+    }
+  });
+}
