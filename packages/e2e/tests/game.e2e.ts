@@ -639,19 +639,134 @@ test("the host pauses and resumes with the Pause / Resume button", async ({ brow
   await context.close();
 });
 
-test("seats have no Kick button (CLB-103 brings it back), and a host kick mid-hand still drops the player", async ({ browser }) => {
-  const { page, context, phones } = await setUp(browser, ["Ada", "Bob", "Cy"], { stack: 1000 });
-  const [, , cy] = phones as [ScriptedPhone, ScriptedPhone, ScriptedPhone];
-  await phones[0]!.waitFor(() => phones[0]!.playerView !== null, "hand 1");
-  await expect(page.getByTestId("seat")).toHaveCount(3);
-  await expect(page.getByTestId("kick")).toHaveCount(0);
-  await expect(page.locator('[data-testid="seat"] button')).toHaveCount(0);
+/** The seat panel's box, and whether it is fully on screen. */
+async function panelOnScreen(page: Page) {
+  return page.getByTestId("seat-panel").evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight;
+  });
+}
 
-  await hostSend(page, { type: "kickPlayer", playerId: cy.playerId });
+test("the host clicks a seat for a Kick panel: keyboard, Cancel, Escape, clicking elsewhere, and the kick itself", async ({ browser }) => {
+  const { page, context, phones } = await setUp(browser, ["Ada", "Bob", "Cy"], { stack: 1000 });
+  const [, bob, cy] = phones as [ScriptedPhone, ScriptedPhone, ScriptedPhone];
+  await phones[0]!.waitFor(() => phones[0]!.playerView !== null, "hand 1");
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => (dialogs.push(d.message()), void d.dismiss()));
+  await expect(page.getByTestId("seat")).toHaveCount(3);
+
+  // No Kick button until a seat is clicked; each seat is a real button named "Options for NAME".
+  await expect(page.getByTestId("kick")).toHaveCount(0);
+  await expect(page.getByTestId("seat-panel")).toHaveCount(0);
+  const cySeat = page.getByRole("button", { name: "Options for Cy" });
+  const bobSeat = page.getByRole("button", { name: "Options for Bob" });
+  await expect(cySeat).toHaveAttribute("data-testid", "seat");
+  await expect(cySeat).toHaveAttribute("aria-expanded", "false");
+
+  // Keyboard: Tab reaches the seat and Enter opens its panel, with focus moved onto Cancel.
+  let tabs = 0;
+  while (!(await cySeat.evaluate((el) => el === document.activeElement)) && tabs++ < 20) await page.keyboard.press("Tab");
+  await expect(cySeat).toBeFocused();
+  await page.keyboard.press("Enter");
+  const panel = page.getByTestId("seat-panel");
+  await expect(panel).toHaveCount(1);
+  await expect(panel).toHaveAttribute("data-player", cy.playerId);
+  await expect(cySeat).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByTestId("kick")).toHaveText("Kick Cy");
+  await expect(page.getByTestId("seat-panel-cancel")).toBeFocused();
+  // The look: a cream panel, a #c2185b Kick button with white text, and a cream border on the seat's chips box.
+  const look = await page.evaluate(() => {
+    const css = (sel: string) => getComputedStyle(document.querySelector(sel)!);
+    return {
+      panel: css('[data-testid="seat-panel"]').backgroundColor,
+      kickBg: css('[data-testid="kick"]').backgroundColor,
+      kickText: css('[data-testid="kick"]').color,
+      cancel: document.querySelector('[data-testid="seat-panel-cancel"]')!.textContent!.trim(),
+      openBorder: getComputedStyle(document.querySelector('.seat.selected [data-testid="seat-chips"]')!).borderTopColor,
+      otherBorders: Array.from(document.querySelectorAll('.seat:not(.selected) [data-testid="seat-chips"]')).map((el) => getComputedStyle(el).borderTopColor),
+    };
+  });
+  expect(look).toMatchObject({ panel: "rgb(248, 244, 236)", kickBg: "rgb(194, 24, 91)", kickText: "rgb(255, 255, 255)", cancel: "Cancel", openBorder: "rgb(248, 244, 236)" });
+  expect(look.otherBorders).not.toContain("rgb(248, 244, 236)");
+  expect(await panelOnScreen(page)).toBe(true);
+  await page.screenshot({ path: `${screenshots}/game-24-seat-panel-1920x1080.png` });
+
+  // Escape closes it and gives focus back to the seat.
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(cySeat).toBeFocused();
+  await expect(cySeat).toHaveAttribute("aria-expanded", "false");
+
+  // Only one panel at a time: clicking another seat moves it; clicking the open seat again closes it.
+  await cySeat.click();
+  await expect(panel).toHaveAttribute("data-player", cy.playerId);
+  await bobSeat.click();
+  await expect(panel).toHaveCount(1);
+  await expect(panel).toHaveAttribute("data-player", bob.playerId);
+  await expect(page.getByTestId("kick")).toHaveText("Kick Bob");
+  await expect(page.locator(".seat.selected")).toHaveCount(1);
+  await bobSeat.click();
+  await expect(panel).toHaveCount(0);
+
+  // Cancel closes it.
+  await bobSeat.click();
+  await page.getByTestId("seat-panel-cancel").click();
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator(".seat.selected")).toHaveCount(0);
+
+  // Clicking elsewhere (the felt, then the top bar) closes it.
+  await bobSeat.click();
+  await page.locator(".felt").click({ position: { x: 40, y: 360 } });
+  await expect(panel).toHaveCount(0);
+  await bobSeat.click();
+  await page.getByTestId("hand-number").click();
+  await expect(panel).toHaveCount(0);
+  // Nobody was kicked by any of that.
+  expect(cy.closeCode).toBeNull();
+  expect(bob.closeCode).toBeNull();
+
+  // Kick does what the old button did: the server drops that player's phone (and nobody else's).
+  await cySeat.click();
+  await page.getByTestId("kick").click();
   await cy.waitFor(() => cy.closeCode !== null, "Cy's phone to be closed");
   expect(cy.closeCode).toBe(4003);
-  expect(phones[1]!.closeCode).toBeNull();
+  expect(bob.closeCode).toBeNull();
+  expect(phones[0]!.closeCode).toBeNull();
+  await expect(panel).toHaveCount(0);
+  expect(dialogs).toEqual([]);
   await page.screenshot({ path: `${screenshots}/game-24-after-kick-1920x1080.png` });
+  await context.close();
+});
+
+test("8 players: every seat's panel stays on screen (bottom, sides and top) at both sizes", async ({ browser }) => {
+  const { page, context, phones } = await setUp(browser, NAMES, { stack: 1000 });
+  await phones[0]!.waitFor(() => phones[0]!.playerView !== null, "hand 1");
+  await expect(page.getByTestId("seat")).toHaveCount(8);
+  for (const size of [{ width: 1920, height: 1080 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(size);
+    await settled(page);
+    const seats = page.getByTestId("seat");
+    for (let i = 0; i < 8; i++) {
+      const seat = seats.nth(i);
+      const side = await seat.getAttribute("data-side");
+      await seat.click();
+      const panel = page.getByTestId("seat-panel");
+      await expect(panel).toHaveCount(1);
+      expect(await panelOnScreen(page), `panel for seat ${i} (${side}) at ${size.width}x${size.height}`).toBe(true);
+      // Bottom seats have no room below, so their panel goes just above them; the rest go just below.
+      const s = (await seat.boundingBox())!, p = (await panel.boundingBox())!;
+      if (side === "bottom") expect(p.y + p.height).toBeLessThanOrEqual(s.y + 1);
+      else expect(p.y).toBeGreaterThanOrEqual(s.y + s.height - 1);
+      // A long name is cut off inside the Kick button, never spilling out of the panel.
+      const k = (await page.getByTestId("kick").boundingBox())!;
+      expect(k.x + k.width).toBeLessThanOrEqual(p.x + p.width + 1);
+      if (i === 0 || side === "left" || side === "right") {
+        await page.screenshot({ path: `${screenshots}/game-24-seat-panel-${side}-${i}-${size.width}x${size.height}.png` });
+      }
+      await page.keyboard.press("Escape");
+      await expect(panel).toHaveCount(0);
+    }
+  }
   await context.close();
 });
 

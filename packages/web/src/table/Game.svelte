@@ -1,11 +1,11 @@
 <script lang="ts">
   // The live game on the shared screen. It shows what the server's table view says and decides nothing.
   // Hole cards are never in a table view, so none can be drawn here (they appear only at showdown).
-  import { onMount } from "svelte";
+  import { onMount, tick as nextFrame } from "svelte";
   import FitText from "../lib/FitText.svelte";
   import type { HandResultView, TableView } from "@clubhouse/server/protocol";
   import type { ServerClock } from "../lib/clock";
-  import { CONFIRM_MS, END_NIGHT, pauseLabel, sameTarget, stillValid, tap, type Armed } from "./hostControls";
+  import { CONFIRM_MS, END_NIGHT, pauseLabel, sameTarget, seatStillThere, stillValid, tap, toggleSeat, type Armed, type OpenSeat } from "./hostControls";
   import {
     blindClock,
     cardIsRed,
@@ -20,6 +20,8 @@
     SUIT_SYMBOLS,
     seatBadges,
     seatLayout,
+    seatOptionsLabel,
+    seatPanelRect,
     sidePotLine,
     statusText,
     totalPot,
@@ -50,7 +52,7 @@
     onEndNight?: () => void;
   } = $props();
 
-  // Kick and End night need a second tap on the same button; the first tap only arms it.
+  // End night needs a second tap on the same button; the first tap only arms it.
   let armed = $state<Armed>(null);
   let armTimer: ReturnType<typeof setTimeout> | undefined;
   function press(target: Armed) {
@@ -71,7 +73,45 @@
   $effect(() => {
     const ids = view.players.map((p) => p.id);
     if (stillValid(armed, ids) !== armed) armed = null;
+    if (seatStillThere(openSeat, ids) !== openSeat) openSeat = null;
   });
+
+  // Clicking a seat opens a small panel under it with "Kick NAME" and "Cancel"; only one is open at a time.
+  let openSeat = $state<OpenSeat>(null);
+  let cancelButton = $state<HTMLButtonElement | undefined>();
+  const seatButtons: Record<string, HTMLButtonElement> = {};
+  async function clickSeat(playerId: string) {
+    openSeat = toggleSeat(openSeat, playerId);
+    if (openSeat !== null) {
+      // Move focus into the panel (onto Cancel, the safe choice) so a keyboard user can reach it.
+      await nextFrame();
+      cancelButton?.focus();
+    }
+  }
+  /** Close the panel; `refocus` gives focus back to its seat (after Cancel, Escape or Kick). */
+  function closePanel(refocus: boolean) {
+    const id = openSeat;
+    openSeat = null;
+    if (refocus && id !== null) seatButtons[id]?.focus();
+  }
+  function kick(playerId: string) {
+    onKick(playerId);
+    closePanel(true);
+  }
+  function onWindowKeydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && openSeat !== null) {
+      event.preventDefault();
+      closePanel(true);
+    }
+  }
+  function onWindowClick(event: MouseEvent) {
+    if (openSeat === null) return;
+    const target = event.target instanceof Element ? event.target : null;
+    // Clicks on a seat are the seat's own business (it opens its panel or closes it); the panel handles its buttons.
+    if (target?.closest('[data-testid="seat"], [data-testid="seat-panel"]')) return;
+    closePanel(false);
+  }
+  const panelPlayer = $derived(openSeat === null ? null : (view.players.find((p) => p.id === openSeat) ?? null));
 
   // Re-render the countdowns a few times a second; the time itself always comes from the server clock.
   let tick = $state(0);
@@ -101,6 +141,8 @@
 
   const display = $derived(result && result.handNumber === view.handNumber ? resultDisplay(result, names) : null);
 </script>
+
+<svelte:window onkeydown={onWindowKeydown} onclick={onWindowClick} />
 
 <main class="game" data-testid="game" data-paused={view.paused}>
   <header class="game-bar">
@@ -204,12 +246,20 @@
       {@const turn = view.toAct === player.id}
       {@const status = statusText(player, view)}
       {@const seat = seatDisplay(player, view, display)}
-      <div
+      <button
+        type="button"
         class="seat"
         class:turn
         class:muted={seat.muted}
         class:out={seat.out}
+        class:selected={openSeat === player.id}
         style="left: {px(slot.x)}; top: {px(slot.y)}"
+        aria-label={seatOptionsLabel(player.nickname)}
+        aria-describedby="seat-info-{i}"
+        aria-expanded={openSeat === player.id}
+        aria-controls={openSeat === player.id ? "seat-panel" : undefined}
+        bind:this={seatButtons[player.id]}
+        onclick={() => clickSeat(player.id)}
         data-testid="seat"
         data-player={player.id}
         data-side={slot.side}
@@ -218,7 +268,7 @@
         data-connected={player.connected}
         data-cards={seat.cards.kind}
       >
-        <div class="seat-cards">
+        <span class="seat-cards">
           {#if seat.cards.kind === "faceUp"}
             {#each seat.cards.hole as card}
               <span class="hole face" class:red={cardIsRed(card)} data-testid="seat-hole-card">
@@ -240,8 +290,8 @@
               <span class="badge badge-{badge}" data-testid="badge-{badge}">{badge}</span>
             {/each}
           </span>
-        </div>
-        <div class="seat-name-row">
+        </span>
+        <span class="seat-name-row">
           <span class="seat-name-box" data-testid="seat-name-box">
             <span class="seat-name" data-testid="seat-name">{player.nickname}</span>
             {#if !player.connected}
@@ -259,18 +309,41 @@
               <span class="visually-hidden">Time left: </span><span data-testid="turn-countdown">{formatClock(turnLeft)}</span>
             </strong>
           {/if}
-        </div>
-        <div class="seat-chips" data-testid="seat-chips">
+        </span>
+        <span class="seat-chips" data-testid="seat-chips">
           {#if seat.chips.kind === "amount"}
             <span data-testid="seat-stack">{seat.chips.amount}</span>
           {:else}
             <span class="chips-label" data-testid="seat-chips-label">{seat.chips.text}</span>
           {/if}
-        </div>
-        {#if status}<span class="visually-hidden" data-testid="seat-status">{status}</span>{/if}
-        {#if turn}<span class="visually-hidden">Their turn</span>{/if}
-      </div>
+        </span>
+        <!-- The button's name is "Options for NAME"; what the seat shows is read as its description. -->
+        <span class="visually-hidden" id="seat-info-{i}">
+          {seat.chips.kind === "amount" ? `${seat.chips.amount} chips` : seat.chips.text}{#if status}. <span data-testid="seat-status">{status}</span>{/if}{#if turn}. Their turn{/if}
+        </span>
+      </button>
     {/each}
+
+    {#if panelPlayer}
+      {@const rect = seatPanelRect(slots[view.players.indexOf(panelPlayer)]!)}
+      <div
+        id="seat-panel"
+        class="seat-panel"
+        role="group"
+        aria-label={seatOptionsLabel(panelPlayer.nickname)}
+        style="left: {px(rect.x)}; top: {px(rect.y)}; width: {px(rect.width)}; height: {px(rect.height)}"
+        data-testid="seat-panel"
+        data-player={panelPlayer.id}
+        data-placement={rect.placement}
+      >
+        <button type="button" class="panel-kick" data-testid="kick" onclick={() => kick(panelPlayer.id)} disabled={!connected}>
+          Kick {panelPlayer.nickname}
+        </button>
+        <button type="button" class="panel-cancel" data-testid="seat-panel-cancel" bind:this={cancelButton} onclick={() => closePanel(true)}>
+          Cancel
+        </button>
+      </div>
+    {/if}
   </section>
 </main>
 
@@ -488,7 +561,16 @@
     color: var(--pink);
   }
   .seat {
-    /* Sizes are the design's px at 1920x1080, times --s, so the seat scales with the screen. */
+    /* Sizes are the design's px at 1920x1080, times --s, so the seat scales with the screen.
+       It is a button for the host (it opens the seat's panel), so the browser's button look is reset. */
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    color: inherit;
+    text-align: inherit;
+    cursor: pointer;
     position: absolute;
     transform: translate(-50%, -50%);
     width: calc(240 * var(--s));
@@ -498,6 +580,11 @@
   }
   .seat.turn {
     z-index: 2;
+  }
+  .seat:focus-visible {
+    outline: calc(3 * var(--s)) solid var(--cream);
+    outline-offset: calc(6 * var(--s));
+    border-radius: calc(12 * var(--s));
   }
   .seat.out {
     opacity: 0.4;
@@ -723,6 +810,57 @@
     color: #1a0b22;
   }
   .seat.turn .chips-label {
+    color: #1a0b22;
+  }
+  .seat.selected .seat-chips {
+    /* The seat whose panel is open. */
+    border-color: var(--cream);
+  }
+  .seat-panel {
+    /* Just below its seat (above it for the bottom row), placed by seatPanelRect() in gameState.ts. */
+    position: absolute;
+    z-index: 4;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: calc(10 * var(--s));
+    padding: calc(12 * var(--s));
+    background: var(--cream);
+    border-radius: calc(14 * var(--s));
+    box-shadow: 0 calc(8 * var(--s)) calc(24 * var(--s)) rgb(0 0 0 / 45%);
+  }
+  .seat-panel button {
+    box-sizing: border-box;
+    height: 100%;
+    padding: 0 calc(18 * var(--s));
+    border-radius: calc(10 * var(--s));
+    font: inherit;
+    font-size: calc(22 * var(--s));
+    font-weight: 800;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .seat-panel button:focus-visible {
+    outline: calc(3 * var(--s)) solid #1a0b22;
+    outline-offset: calc(2 * var(--s));
+  }
+  .panel-kick {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border: 0;
+    background: #c2185b;
+    color: #fff;
+  }
+  .panel-kick:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .panel-cancel {
+    flex: none;
+    border: calc(2 * var(--s)) solid #1a0b22;
+    background: transparent;
     color: #1a0b22;
   }
   .seat.muted .seat-name,

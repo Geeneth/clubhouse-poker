@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { END_NIGHT, kickTarget, pauseLabel, stillValid, tap } from "./hostControls";
+import { END_NIGHT, kickTarget, pauseLabel, seatStillThere, stillValid, tap, toggleSeat } from "./hostControls";
 
 describe("host controls confirmation", () => {
   test("the first tap arms, the second tap on the same button fires", () => {
@@ -29,5 +29,23 @@ describe("host controls confirmation", () => {
   test("the pause button says Resume while paused", () => {
     expect(pauseLabel(false)).toBe("Pause");
     expect(pauseLabel(true)).toBe("Resume");
+  });
+});
+
+describe("seat panel", () => {
+  test("clicking a seat opens its panel; clicking it again closes it", () => {
+    const open = toggleSeat(null, "p1");
+    expect(open).toBe("p1");
+    expect(toggleSeat(open, "p1")).toBeNull();
+  });
+
+  test("only one panel is open at a time: clicking another seat moves it", () => {
+    expect(toggleSeat("p1", "p2")).toBe("p2");
+  });
+
+  test("the panel closes once its player has left the table", () => {
+    expect(seatStillThere("p1", ["p2"])).toBeNull();
+    expect(seatStillThere("p1", ["p1", "p2"])).toBe("p1");
+    expect(seatStillThere(null, ["p1"])).toBeNull();
   });
 });
