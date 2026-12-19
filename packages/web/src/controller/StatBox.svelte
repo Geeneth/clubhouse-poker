@@ -3,10 +3,15 @@
   // shrinks to fit rather than overflowing the box.
   import FitText from "../lib/FitText.svelte";
 
-  let { label, value, testid }: { label: string; value: number; testid: string } = $props();
+  let {
+    label,
+    value,
+    testid,
+    compact = false,
+  }: { label: string; value: number; testid: string; /** Your own turn (CLB-101): 56px tall, number at 28px. */ compact?: boolean } = $props();
 </script>
 
-<div class="stat-box" data-testid="{testid}-box">
+<div class="stat-box" class:compact data-testid="{testid}-box">
   <span class="label">{label}</span>
   <strong class="value"><FitText text={String(value)} min={16} {testid} /></strong>
 </div>
@@ -24,6 +29,12 @@
     background: #17102a;
     border: 1px solid #3a2856;
     border-radius: 14px;
+  }
+  .stat-box.compact {
+    height: 56px;
+  }
+  .stat-box.compact .value {
+    font-size: 28px;
   }
   .label {
     flex: none;

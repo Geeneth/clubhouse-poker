@@ -54,7 +54,7 @@ test("two phones play a hand: cards, legal buttons, a raise with the amount cont
     await expect(page.getByTestId("hole-card")).toHaveCount(2);
     await expect(page.getByTestId("hand")).toBeVisible();
   }
-  const sees = async (page: Page) => (await page.getByTestId("turn").innerText()).includes("Your turn");
+  const sees = async (page: Page) => ((await page.getByTestId("turn").textContent()) ?? "").includes("Your turn");
   await expect.poll(async () => (await sees(ada)) !== (await sees(bob))).toBe(true);
   const [actor, waiter] = (await sees(ada)) ? [ada, bob] : [bob, ada];
 
@@ -72,7 +72,7 @@ test("two phones play a hand: cards, legal buttons, a raise with the amount cont
   await expectFits(actor);
   await expectFits(waiter);
   // Every action button is fully in view on the 844px-high screen.
-  for (const id of ["act-fold", "act-call", "act-allIn"]) {
+  for (const id of ["act-fold", "act-call", "act-raise", "amount-range"]) {
     const box = await actor.getByTestId(id).boundingBox();
     expect(box, `${id} is shown`).not.toBeNull();
     expect(box!.y + box!.height, `${id} bottom edge`).toBeLessThanOrEqual(844);
@@ -90,27 +90,39 @@ test("two phones play a hand: cards, legal buttons, a raise with the amount cont
   await expect(waiter.getByTestId("phone-name-text")).toHaveText(waiter === ada ? "Ada" : "Bob");
   await expectFits(waiter);
 
-  // The amount control is labelled "Raise to", starts at the minimum and can't leave the legal range.
-  await expect(actor.getByTestId("sizer")).toContainText("Raise to");
-  const range = actor.getByTestId("amount-range");
-  const min = Number(await range.getAttribute("min"));
-  const max = Number(await range.getAttribute("max"));
-  expect(min).toBeGreaterThan(10);
-  expect(max).toBe(1000);
-  await expect(actor.getByTestId("amount-label")).toHaveText(String(min));
-  await actor.getByTestId("quick-allIn").click();
-  await expect(actor.getByTestId("amount-label")).toHaveText(String(max));
-  await actor.getByTestId("quick-min").click();
-  await expect(actor.getByTestId("amount-label")).toHaveText(String(min));
-  await actor.getByTestId("quick-pot").click();
-  const potAmount = Number(await actor.getByTestId("amount-label").innerText());
-  expect(potAmount).toBeGreaterThanOrEqual(min);
-  expect(potAmount).toBeLessThanOrEqual(max);
-  await range.fill("0");
-  await expect(actor.getByTestId("amount-label")).toHaveText(String(min));
-  await range.fill("100");
-  await expect(actor.getByTestId("amount-label")).toHaveText("100");
-  await expect(actor.getByTestId("act-raise")).toHaveText("Raise to 100");
+  // One slider (CLB-101), labelled "Bet amount": it starts at the minimum raise (20: the big blind is 10),
+  // moves in big-blind steps with the arrow keys, and its top is all-in. The button says what it sends.
+  await expect(actor.getByTestId("quick-allIn")).toHaveCount(0);
+  await expect(actor.getByTestId("act-allIn")).toHaveCount(0);
+  const range = actor.getByLabel("Bet amount");
+  await expect(range).toHaveAttribute("data-testid", "amount-range");
+  const raise = actor.getByTestId("act-raise");
+  await expect(range).toHaveAttribute("data-amount", "20");
+  await expect(raise).toHaveText("Raise to 20");
+  await expect(actor.getByTestId("slider-min")).toHaveText("Min 20");
+  await expect(actor.getByTestId("slider-max")).toHaveText("All-in 1000");
+  await range.focus();
+  await actor.keyboard.press("ArrowRight");
+  await expect(raise).toHaveText("Raise to 30");
+  await actor.keyboard.press("ArrowRight");
+  await expect(raise).toHaveText("Raise to 40");
+  await actor.keyboard.press("ArrowLeft");
+  await expect(raise).toHaveText("Raise to 30");
+  await actor.keyboard.press("ArrowLeft");
+  await actor.keyboard.press("ArrowLeft");
+  await expect(raise).toHaveText("Raise to 20");
+  await actor.keyboard.press("End");
+  await expect(raise).toHaveText("All-in 1000");
+  await expect(range).toHaveAttribute("aria-valuetext", "All-in 1000");
+  await actor.keyboard.press("ArrowLeft");
+  await expect(raise).toHaveText("Raise to 990");
+  await actor.keyboard.press("Home");
+  await expect(raise).toHaveText("Raise to 20");
+  // Dragging lands on a stop too: the 9th stop is 100.
+  await range.fill("8");
+  await expect(range).toHaveAttribute("data-amount", "100");
+  await expect(raise).toHaveText("Raise to 100");
+  await actor.screenshot({ path: `${screenshots}/phone-hand-4-slider-390x844.png` });
 
   // Pause: buttons stay but are disabled with a "Paused" label, and no countdown is shown.
   await table.pause();
@@ -127,7 +139,7 @@ test("two phones play a hand: cards, legal buttons, a raise with the amount cont
   await expect(actor.getByTestId("countdown")).toBeVisible();
   // Resuming the same turn doesn't buzz again.
   expect(await vibrations(actor)).toBe(1);
-  await expect(actor.getByTestId("amount-label")).toHaveText("100");
+  await expect(actor.getByTestId("act-raise")).toHaveText("Raise to 100");
 
   // Raise to 100: the other phone now has the turn, a buzz and a call of 90 (they posted 10).
   await actor.getByTestId("act-raise").click();
@@ -147,8 +159,8 @@ test("two phones play a hand: cards, legal buttons, a raise with the amount cont
   const next = (await sees(actor)) ? actor : waiter;
   await expect(next.getByTestId("act-check")).toBeVisible();
   await expect(next.getByTestId("act-bet")).toBeVisible();
-  await expect(next.getByTestId("sizer")).toContainText("Bet");
-  await expect(next.getByTestId("sizer")).not.toContainText("Raise to");
+  await expect(next.getByTestId("act-bet")).toHaveText("Bet 10");
+  await expect(next.getByTestId("act-raise")).toHaveCount(0);
 
   // Fold ends the hand, and nobody gets a stuck error.
   await next.getByTestId("act-fold").click();
@@ -162,7 +174,7 @@ test("a phone reopened during a pause on its own turn shows disabled buttons and
   const ada = await openPhone(browser, table.roomCode, "Ada");
   const bob = await openPhone(browser, table.roomCode, "Bob");
   await table.start();
-  const sees = async (page: Page) => (await page.getByTestId("turn").innerText()).includes("Your turn");
+  const sees = async (page: Page) => ((await page.getByTestId("turn").textContent()) ?? "").includes("Your turn");
   await expect.poll(async () => (await sees(ada)) !== (await sees(bob))).toBe(true);
   const actor = (await sees(ada)) ? ada : bob;
   await expect(actor.getByTestId("act-fold")).toBeEnabled();

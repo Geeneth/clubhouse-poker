@@ -1,6 +1,8 @@
 <script lang="ts">
   // The in-hand phone screen (CLB-100 layout): your big cards, the gold pot bar, your chips and what you
   // need to call, then at the bottom either your actions or a message (waiting for someone, paused, folded, all-in).
+  // On your own turn (CLB-101) the cards, pot and boxes are smaller and the actions are one bet slider
+  // (big-blind steps from the minimum raise to all-in), the Bet button, and Fold / Check or Call.
   import { onMount } from "svelte";
   import type { PlayerAction } from "@clubhouse/server/protocol";
   import type { ServerClock } from "../lib/clock";
@@ -11,17 +13,17 @@
   import { formatClock, turnMsLeft } from "../table/gameState";
   import {
     amountToCall,
-    clampAmount,
+    betButton,
     footerFor,
     handMode,
     isMyTurn,
     me,
     potSize,
-    quickAmounts,
-    simpleButtons,
-    sizedAction,
+    sliderPercent,
+    turnControls,
     waitingText,
     type HandState,
+    type TurnButton,
   } from "./handState";
 
   let {
@@ -42,26 +44,27 @@
   const mine = $derived(me(view));
   const myTurn = $derived(isMyTurn(view));
   const paused = $derived(table.paused);
-  const buttons = $derived(simpleButtons(hand.actions));
-  const sized = $derived(sizedAction(hand.actions));
+  const controls = $derived(turnControls(hand.actions, table.blinds.big));
+  const slider = $derived(controls.slider);
   const timeLeft = (deadline: number) => {
     void tick; // read so the countdown re-renders
     return clock.timeLeft(deadline);
   };
   const left = $derived(myTurn && !paused ? turnMsLeft(table, timeLeft) : null);
 
-  // The amount control starts at the minimum for every new turn and can't leave the legal range.
+  // The slider starts at the minimum for every new turn; `stop` is an index into its stops.
   let chosen = $state<number | null>(null);
   let chosenFor = $state("");
-  const turnKey = $derived(`${table.handNumber}:${table.turnId}:${sized?.type}`);
+  const turnKey = $derived(`${table.handNumber}:${table.turnId}:${slider?.type}:${slider?.min}:${slider?.max}`);
   $effect(() => {
     if (chosenFor !== turnKey) {
       chosenFor = turnKey;
       chosen = null;
     }
   });
-  const amount = $derived(sized ? clampAmount(chosen ?? sized.min, sized.min, sized.max) : 0);
-  const quick = $derived(sized ? quickAmounts(view, sized) : []);
+  const stop = $derived(slider ? Math.min(slider.stops.length - 1, Math.max(0, chosen ?? 0)) : 0);
+  const bet = $derived(slider ? betButton(slider, stop) : controls.allIn);
+  const hasActions = $derived(bet !== null || controls.fold !== null || controls.checkCall !== null);
   const locked = $derived(paused || offline);
   const mode = $derived(handMode(view));
   const footer = $derived(footerFor(view));
@@ -69,58 +72,60 @@
 </script>
 
 <section class="hand" data-testid="hand" data-paused={paused} data-mode={mode} data-footer={footer.kind}>
-  <HoleCards hole={view.hole} dim={mode === "folded"} />
+  <HoleCards hole={view.hole} dim={mode === "folded"} small={footer.kind === "myTurn"} />
 
-  <PotBar amount={potSize(view)} />
+  <PotBar amount={potSize(view)} compact={footer.kind === "myTurn"} />
 
   <div class="boxes">
-    <StatBox label="Chips" value={mine?.stack ?? 0} testid="my-chips" />
-    <StatBox label="To Call" value={amountToCall(view)} testid="to-call" />
+    <StatBox label="Chips" value={mine?.stack ?? 0} testid="my-chips" compact={footer.kind === "myTurn"} />
+    <StatBox label="To Call" value={amountToCall(view)} testid="to-call" compact={footer.kind === "myTurn"} />
   </div>
 
   <div class="foot" data-testid="foot">
     {#if hand.result}<HandResult result={hand.result} />{/if}
 
     {#if footer.kind === "myTurn"}
-      <p class="turn mine" data-testid="turn">Your turn</p>
-      {#if left !== null}
-        <p class="countdown" data-testid="countdown">{formatClock(left)}</p>
-      {/if}
-      {#if buttons.length > 0 || sized}
+      <div class="turn-row">
+        <p class="turn mine" data-testid="turn">Your turn</p>
+        {#if paused}
+          <p class="paused" data-testid="paused-label">Paused</p>
+        {:else if left !== null}
+          <p class="countdown" data-testid="countdown">{formatClock(left)}</p>
+        {/if}
+      </div>
+      {#if hasActions}
         <div class="actions" data-testid="actions">
-          {#if paused}<p class="paused" data-testid="paused-label">Paused</p>{/if}
-          {#if sized}
-            <div class="sizer" data-testid="sizer">
-              <label for="amount-range">{sized.label} <strong data-testid="amount-label">{amount}</strong></label>
+          {#if slider}
+            <div class="sizer" data-testid="sizer" data-type={slider.type}>
+              <label class="visually-hidden" for="amount-range">Bet amount</label>
               <input
                 id="amount-range"
                 data-testid="amount-range"
                 type="range"
-                min={sized.min}
-                max={sized.max}
+                min="0"
+                max={slider.stops.length - 1}
                 step="1"
-                value={amount}
+                value={stop}
+                aria-valuetext={bet?.label}
+                data-amount={slider.stops[stop]}
+                style="--fill: {sliderPercent(slider, stop)}%"
                 disabled={locked}
-                oninput={(e) => (chosen = clampAmount(Number(e.currentTarget.value), sized.min, sized.max))}
+                oninput={(e) => (chosen = Number(e.currentTarget.value))}
               />
-              <div class="quick">
-                {#each quick as q (q.id)}
-                  <button type="button" data-testid="quick-{q.id}" disabled={locked} onclick={() => (chosen = q.amount)}>{q.label}</button>
-                {/each}
+              <div class="ends" aria-hidden="true">
+                <span data-testid="slider-min">Min {slider.min}</span>
+                <span data-testid="slider-max">All-in {slider.max}</span>
               </div>
-              <button type="button" class="primary" data-testid="act-{sized.type}" disabled={locked} onclick={() => onAct({ type: sized.type, amount })}>
-                {sized.label} {amount}
-              </button>
             </div>
           {/if}
+          {#if bet}
+            <button type="button" class="primary" data-testid={bet.testid} disabled={locked} onclick={() => onAct(bet.action)}>{bet.label}</button>
+          {/if}
           <div class="simple">
-            {#each buttons as b (b.kind)}
-              <button type="button" class="act-{b.kind}" data-testid="act-{b.kind}" disabled={locked} onclick={() => onAct(b.action)}>{b.label}</button>
-            {/each}
+            {#if controls.fold}{@render action(controls.fold)}{/if}
+            {#if controls.checkCall}{@render action(controls.checkCall)}{/if}
           </div>
         </div>
-      {:else if paused}
-        <p class="paused" data-testid="paused-label">Paused</p>
       {/if}
     {:else if footer.kind === "paused"}
       <div class="message paused-box" data-testid="state-paused" role="status">
@@ -151,6 +156,10 @@
   </div>
 </section>
 
+{#snippet action(b: TurnButton)}
+  <button type="button" data-testid={b.testid} disabled={locked} onclick={() => onAct(b.action)}>{b.label}</button>
+{/snippet}
+
 {#snippet turnLine()}
   <p class="sub" data-testid="turn">{waiting.lead}{#if waiting.name}<span class="who" data-testid="turn-name">{waiting.name}</span>{/if}</p>
 {/snippet}
@@ -167,8 +176,14 @@
   /* On your own turn the actions need the room: tighter gaps, and the cards may shrink further
      (CLB-100: Fold / Call stay on screen at 375x667). */
   .hand[data-footer="myTurn"] {
-    gap: 12px;
+    gap: 14px;
     --cards-min-height: 4rem;
+  }
+  .hand[data-footer="myTurn"] .foot {
+    gap: 14px;
+  }
+  .turn-row .paused {
+    font-size: 22px;
   }
   .hand > :global(*) {
     flex-shrink: 0;
@@ -228,62 +243,121 @@
     margin: 0;
     color: var(--muted);
   }
+  /* Your own turn (CLB-101): 22px of extra space, then "YOUR TURN" on the left and the timer on the right. */
+  .turn-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 36px;
+    margin-top: 22px;
+  }
   .turn.mine {
     color: var(--pink);
     font-weight: 700;
-    font-size: 1.3rem;
+    font-size: 24px;
+    text-transform: uppercase;
   }
   .countdown {
     margin: 0;
-    font-size: 1.6rem;
+    font-size: 30px;
     font-weight: 700;
+    line-height: 1;
     font-variant-numeric: tabular-nums;
   }
-  .actions,
+  .actions {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
   .sizer {
     display: flex;
     flex-direction: column;
-    gap: 0.6rem;
+    gap: 2px;
   }
-  .simple,
-  .quick {
+  .ends {
     display: flex;
-    gap: 0.5rem;
+    justify-content: space-between;
+    font-size: 13px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
   }
-  .simple button,
-  .quick button {
+  .simple {
+    display: flex;
+    gap: 12px;
+  }
+  .simple button {
     flex: 1;
   }
   button {
-    min-height: 3rem;
-    min-width: 3rem;
-    padding: 0.4rem 0.6rem;
+    min-height: 56px;
+    min-width: 44px;
+    padding: 0 12px;
     font: inherit;
+    font-size: 18px;
     font-weight: 700;
     color: var(--cream);
     background: var(--bg-raised);
-    border: 2px solid #3a2a5c;
-    border-radius: 0.6rem;
+    border: 2px solid #3a2856;
+    border-radius: 14px;
   }
   button.primary {
+    min-height: 64px;
     color: #1a0b2e;
     background: var(--pink);
     border: 0;
-    font-size: 1.1rem;
+    font-size: 22px;
   }
   button:disabled {
     opacity: 0.4;
   }
+  /* One thick slider: a 20px track, pink up to the thumb and #3a2856 after it, and a 40px cream thumb
+     with a pink ring. The input itself is 44px tall so it's easy to grab. */
   input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
     width: 100%;
-    min-height: 2.75rem;
-    accent-color: var(--pink);
+    height: 44px;
+    margin: 0;
+    background: transparent;
+    cursor: pointer;
   }
-  label {
-    color: var(--muted);
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 20px;
+    border-radius: 10px;
+    background: linear-gradient(to right, var(--pink) 0 var(--fill), #3a2856 var(--fill) 100%);
   }
-  label strong {
-    color: var(--cream);
+  input[type="range"]::-moz-range-track {
+    height: 20px;
+    border-radius: 10px;
+    background: linear-gradient(to right, var(--pink) 0 var(--fill), #3a2856 var(--fill) 100%);
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 40px;
+    height: 40px;
+    margin-top: -10px;
+    border-radius: 50%;
+    background: var(--cream);
+    border: 4px solid var(--pink);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 45%);
+  }
+  input[type="range"]::-moz-range-thumb {
+    box-sizing: border-box;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: var(--cream);
+    border: 4px solid var(--pink);
+  }
+  input[type="range"]:focus-visible {
+    outline: 2px solid var(--cream);
+    outline-offset: 2px;
+    border-radius: 22px;
+  }
+  input[type="range"]:disabled {
+    opacity: 0.4;
   }
   .paused {
     margin: 0;

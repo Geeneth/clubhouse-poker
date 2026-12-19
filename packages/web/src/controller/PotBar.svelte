@@ -1,9 +1,9 @@
 <script lang="ts">
   // The gold pot bar (CLB-100): "POT" on the left, the amount in gold on the right.
-  let { amount }: { amount: number } = $props();
+  let { amount, compact = false }: { amount: number; /** Your own turn (CLB-101): 56px tall, amount at 32px. */ compact?: boolean } = $props();
 </script>
 
-<div class="pot-bar" data-testid="pot-bar">
+<div class="pot-bar" class:compact data-testid="pot-bar">
   <span class="label">POT</span>
   <strong class="amount" data-testid="pot">{amount}</strong>
 </div>
@@ -19,6 +19,12 @@
     background: #17102a;
     border: 1px solid #e8b931;
     border-radius: 14px;
+  }
+  .pot-bar.compact {
+    height: 56px;
+  }
+  .pot-bar.compact .amount {
+    font-size: 32px;
   }
   .label {
     font-size: 14px;
