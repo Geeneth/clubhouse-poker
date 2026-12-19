@@ -54,7 +54,9 @@ const numberIn = async (page: Page, testid: string) => Number((await page.getByT
 /** The chips on the table: every stack plus everything in the middle. */
 async function tableChips(table: Page): Promise<number> {
   const stacks = await table.getByTestId("seat-stack").allInnerTexts();
-  return stacks.reduce((sum, s) => sum + Number(s), 0) + (await numberIn(table, "pot-total"));
+  // Once a hand is over the pot has been paid out and the result takes its place under the board (CLB-104).
+  const pot = (await table.getByTestId("pot-total").allInnerTexts()).reduce((sum, t) => sum + Number(t.replace(/\D/g, "")), 0);
+  return stacks.reduce((sum, s) => sum + Number(s), 0) + pot;
 }
 
 async function expectChips(table: Page, total: number) {
@@ -209,7 +211,9 @@ test("a whole couch night: three phones and the table, by clicks only", async ({
   expect(raiseTo).toBeGreaterThan(min);
   await expect(opener.page.getByTestId("act-raise")).toHaveText(`Raise to ${raiseTo}`);
   await opener.page.getByTestId("act-raise").click();
-  await expect(table.getByTestId("seat").filter({ hasText: opener.name }).getByTestId("seat-bet")).toHaveText(`Bet ${raiseTo}`);
+  // The bet is a pill on the oval, between the opener's seat and the centre.
+  const openerId = await table.getByTestId("seat").filter({ hasText: opener.name }).getAttribute("data-player");
+  await expect(table.locator(`[data-testid="seat-bet"][data-player="${openerId}"]`).getByTestId("bet-amount")).toHaveText(raiseTo.toLocaleString("en-US"));
   await expectChips(table, total);
 
   const folder = await theirTurn(table, phones.filter((p) => p !== opener));
@@ -227,8 +231,8 @@ test("a whole couch night: three phones and the table, by clicks only", async ({
   await expect(table.getByTestId("hand-result")).toBeVisible();
   await expect(table.getByTestId("board-card")).toHaveCount(5);
   // The showdown shows the winning hand on the table; the folder's cards never appear.
-  await expect(table.getByTestId("result-hand").first()).toBeVisible();
-  expect(await table.locator('[data-testid="result-hand"][data-player]').count()).toBeLessThanOrEqual(2);
+  await expect(table.locator('[data-testid="seat"][data-cards="faceUp"]').first()).toBeVisible();
+  expect(await table.locator('[data-testid="seat"][data-cards="faceUp"]').count()).toBeLessThanOrEqual(2);
   for (const p of phones) await expect(p.page.getByTestId("hand-result")).toBeVisible();
   await expectChips(table, total);
   await snap(table, phones, "showdown");

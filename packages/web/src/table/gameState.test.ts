@@ -1,7 +1,8 @@
 import { describe, expect, test } from "vitest";
 import type { TablePlayerView, TableView } from "@clubhouse/server/protocol";
 import type { HandResultView } from "@clubhouse/server/protocol";
-import { blindClock, categoryName, formatClock, potLabels, resultDisplay, seatBadges, seatDisplay, seatFolded, seatPosition, statusText, totalPot, turnMsLeft } from "./gameState";
+import { BET_PILL, betRect, BOARD_CARD, formatChips, MIDDLE, OVAL, overlaps, seatLayout, seatRect, SEAT, sidePotLine, STAGE } from "./gameState";
+import { blindClock, categoryName, formatClock, potLabels, resultDisplay, seatBadges, seatDisplay, seatFolded, statusText, totalPot, turnMsLeft } from "./gameState";
 
 function player(id: string, over: Partial<TablePlayerView> = {}): TablePlayerView {
   return { id, nickname: id, seat: 0, stack: 100, bet: 0, status: "active", connected: true, ...over };
@@ -49,6 +50,7 @@ describe("game view helpers", () => {
   test("pots are labelled main then side pots", () => {
     const labels = potLabels([{ amount: 30, eligible: ["a", "b"] }, { amount: 20, eligible: ["a"] }, { amount: 5, eligible: ["a"] }]);
     expect(labels.map((l) => l.label)).toEqual(["Main pot", "Side pot 1", "Side pot 2"]);
+    expect(potLabels([{ amount: 30, eligible: ["a", "b"] }, { amount: 20, eligible: ["a"] }]).map((l) => l.label)).toEqual(["Main pot", "Side pot"]);
     expect(potLabels([])).toEqual([]);
   });
 
@@ -86,22 +88,106 @@ describe("game view helpers", () => {
     expect(seatFolded(player("a", { status: "folded" }), { stage: "betting" })).toBe(true);
   });
 
-  test("seat 0 is at the bottom and seats are distinct", () => {
-    const p0 = seatPosition(0, 8);
-    expect(p0.x).toBeCloseTo(50);
-    expect(p0.y).toBeGreaterThan(80);
-    const keys = new Set(Array.from({ length: 8 }, (_, i) => JSON.stringify(seatPosition(i, 8))));
-    expect(keys.size).toBe(8);
+  test("chips read with thousands separators", () => {
+    expect(formatChips(1240)).toBe("1,240");
+    expect(formatChips(40)).toBe("40");
+    expect(formatChips(1_000_000)).toBe("1,000,000");
   });
 
-  test("seat centres leave room for a full-size seat (a quarter of the height) at the top and bottom", () => {
+  test("the side pot line shows only when there is a side pot", () => {
+    expect(sidePotLine([])).toBeNull();
+    expect(sidePotLine([{ amount: 1000, eligible: ["a", "b"] }])).toBeNull();
+    expect(sidePotLine([{ amount: 1000, eligible: ["a", "b"] }, { amount: 240, eligible: ["a"] }])).toBe("Main pot 1,000 · Side pot 240");
+    expect(sidePotLine([{ amount: 30, eligible: ["a", "b", "c"] }, { amount: 20, eligible: ["a", "b"] }, { amount: 5, eligible: ["a"] }])).toBe(
+      "Main pot 30 · Side pot 1 20 · Side pot 2 5",
+    );
+  });
+});
+
+describe("table layout", () => {
+  const sides = (count: number) => seatLayout(count).map((s) => s.side);
+  const inside = (r: { x: number; y: number; width: number; height: number }) =>
+    r.x >= 0 && r.y >= 0 && r.x + r.width <= STAGE.width && r.y + r.height <= STAGE.height;
+
+  test("8 players: 3 along the top, 1 on each side and 3 along the bottom; seat 0 at the bottom centre, then clockwise", () => {
+    const seats = seatLayout(8);
+    expect(sides(8)).toEqual(["bottom", "bottom", "left", "top", "top", "top", "right", "bottom"]);
+    expect(seats[0]!.x).toBe(OVAL.cx);
+    expect(seats.filter((s) => s.side === "top").map((s) => s.x)).toEqual([620, 960, 1300]);
+    // Clockwise: along the bottom to the left first, then up the left side.
+    expect(seats[1]!.x).toBeLessThan(seats[0]!.x);
+    expect(seats[7]!.x).toBeGreaterThan(seats[0]!.x);
+  });
+
+  test("every count from 2 to 8 has that many distinct seats, with the bottom row first", () => {
     for (let count = 2; count <= 8; count++) {
-      for (let i = 0; i < count; i++) {
-        const { y } = seatPosition(i, count);
-        expect(y).toBeGreaterThanOrEqual(13.5 - 1e-9);
-        expect(y).toBeLessThanOrEqual(86.5 + 1e-9);
+      const seats = seatLayout(count);
+      expect(seats).toHaveLength(count);
+      expect(seats[0]!.side).toBe("bottom");
+      expect(new Set(seats.map((s) => `${s.x},${s.y}`)).size).toBe(count);
+    }
+    expect(sides(2)).toEqual(["bottom", "top"]);
+  });
+
+  test("top and bottom seats sit on the oval's edge; side seats on its left and right ends", () => {
+    for (let count = 2; count <= 8; count++) {
+      for (const s of seatLayout(count)) {
+        const onEdge = ((s.x - OVAL.cx) / OVAL.rx) ** 2 + ((s.y - OVAL.cy) / OVAL.ry) ** 2;
+        expect(onEdge).toBeCloseTo(1, 9);
+        if (s.side === "top") expect(s.y).toBeLessThan(OVAL.cy);
+        if (s.side === "bottom") expect(s.y).toBeGreaterThan(OVAL.cy);
       }
     }
+  });
+
+  test("the oval is 1420x720 and centred slightly below the middle of the 1920x1080 screen", () => {
+    expect([OVAL.rx * 2, OVAL.ry * 2]).toEqual([1420, 720]);
+    expect(OVAL.cx).toBe(960);
+    expect(OVAL.cy + 64).toBeGreaterThan(540);
+    expect(OVAL.cy + 64).toBeLessThan(600);
+  });
+
+  test("the middle is as wide as five 132px cards with 16px gaps, centred", () => {
+    expect(MIDDLE.width).toBe(5 * BOARD_CARD.width + 4 * BOARD_CARD.gap);
+    expect(MIDDLE.x + MIDDLE.width / 2).toBe(OVAL.cx);
+    // Room for the cards, the 52px pot line and the 22px side pot line.
+    expect(MIDDLE.height).toBeGreaterThanOrEqual(BOARD_CARD.height + 8 + 52 * 1.1 + 22 * 1.3);
+  });
+
+  test("with 2 to 8 players no seat, bet pill or the middle overlaps another, and all are on screen", () => {
+    for (let count = 2; count <= 8; count++) {
+      const seats = seatLayout(count);
+      const boxes = [
+        { what: "middle", r: MIDDLE },
+        ...seats.map((s, i) => ({ what: `seat ${i}`, r: seatRect(s) })),
+        // The widest pill the layout allows, at every seat at once.
+        ...seats.map((s, i) => ({ what: `bet ${i}`, r: betRect(s) })),
+      ];
+      for (const b of boxes) expect(inside(b.r), `${count} players: ${b.what} is on screen`).toBe(true);
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          expect(overlaps(boxes[i]!.r, boxes[j]!.r), `${count} players: ${boxes[i]!.what} and ${boxes[j]!.what} overlap`).toBe(false);
+        }
+      }
+    }
+  });
+
+  test("a bet pill sits between its seat and the centre", () => {
+    for (let count = 2; count <= 8; count++) {
+      for (const s of seatLayout(count)) {
+        const pill = betRect(s, 100);
+        const px = pill.x + pill.width / 2, py = pill.y + pill.height / 2;
+        expect(Math.hypot(px - OVAL.cx, py - OVAL.cy)).toBeLessThan(Math.hypot(s.x - OVAL.cx, s.y - OVAL.cy));
+        expect(overlaps(pill, seatRect(s))).toBe(false);
+        expect(pill.height).toBe(BET_PILL.height);
+      }
+    }
+  });
+
+  test("seat boxes are the 240px seats from CLB-102", () => {
+    expect(seatRect(seatLayout(2)[0]!)).toMatchObject({ width: SEAT.width, height: SEAT.height });
+    expect(overlaps({ x: 0, y: 0, width: 10, height: 10 }, { x: 10, y: 0, width: 10, height: 10 })).toBe(false);
+    expect(overlaps({ x: 0, y: 0, width: 10, height: 10 }, { x: 9, y: 9, width: 10, height: 10 })).toBe(true);
   });
 });
 
