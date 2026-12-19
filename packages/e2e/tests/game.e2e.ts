@@ -120,7 +120,8 @@ async function expectNoOverlap(page: Page, seats: number) {
   const boxes = await page.getByTestId("seat").evaluateAll((els) =>
     els.map((el) => {
       const r = el.getBoundingClientRect();
-      const name = el.querySelector('[data-testid="seat-name"]')!;
+      // The name's box (the name, then the disconnected icon) gets the room; a short name is narrower than it.
+      const name = el.querySelector('[data-testid="seat-name-box"]')!;
       return {
         left: r.left, right: r.right, top: r.top, bottom: r.bottom,
         insideScreen: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight,
@@ -396,6 +397,41 @@ async function expectNamesFit(page: Page, testid: string, containerSelector: str
   }
 }
 
+/** Seat names stay at the design size (24px at 1920x1080) and are cut off with "…" inside the seat; the chips box keeps the seat's width. */
+async function expectSeatNamesCut(page: Page) {
+  await settled(page);
+  const seats = await page.getByTestId("seat").evaluateAll((els) =>
+    els.map((seat) => {
+      const scale = Math.min(innerWidth / 1920, innerHeight / 1080);
+      const name = seat.querySelector('[data-testid="seat-name"]') as HTMLElement;
+      const chips = seat.querySelector('[data-testid="seat-chips"]') as HTMLElement;
+      const box = seat.getBoundingClientRect();
+      const r = name.getBoundingClientRect();
+      const style = getComputedStyle(name);
+      return {
+        scale,
+        seatWidth: box.width,
+        chipsWidth: chips.getBoundingClientRect().width,
+        fontSize: parseFloat(style.fontSize),
+        cut: name.scrollWidth > name.clientWidth,
+        ellipsis: style.textOverflow === "ellipsis" && style.whiteSpace === "nowrap",
+        inside: r.left >= box.left - 1 && r.right <= box.right + 1,
+        width: seat.querySelector('[data-testid="seat-name-box"]')!.getBoundingClientRect().width,
+      };
+    }),
+  );
+  expect(seats.length).toBeGreaterThan(0);
+  for (const s of seats) {
+    expect(s.seatWidth, "seat is 240 design px wide").toBeCloseTo(240 * s.scale, 0);
+    expect(s.chipsWidth, "a long name doesn't widen the chips box").toBeCloseTo(s.seatWidth, 0);
+    expect(s.fontSize, "names keep the design size").toBeCloseTo(24 * s.scale, 0);
+    expect(s.ellipsis, "names are cut off with an ellipsis").toBe(true);
+    expect(s.inside, "name stays inside its seat").toBe(true);
+    expect(s.width, "name has room").toBeGreaterThan(40);
+  }
+  return seats;
+}
+
 /** Result lines and seats don't overlap each other, and the result stays within the felt's middle column. */
 async function expectResultClear(page: Page) {
   await settled(page);
@@ -434,7 +470,7 @@ async function expectResultClear(page: Page) {
 /** The seed for the 8-player long-names deal: hand 1 is an 8-hand showdown with one winner and lots of wide "10" cards. */
 const EIGHT_HAND_SEED = 212;
 
-test("8 players with 20-character names: names shrink then cut off, nothing overlaps on seats and on the result", async ({ browser }) => {
+test("8 players with 20-character names: seat names cut off with …, result names shrink then cut off, nothing overlaps on seats and on the result", async ({ browser }) => {
   // A fixed deal (the server's seeded shuffle), so hand 1 is always the same 8-hand showdown with one winner.
   const server = await startSeededServer(EIGHT_HAND_SEED);
   const { page, context, phones } = await setUp(browser, LONG_NAMES, { stack: 1000, server });
@@ -444,11 +480,12 @@ test("8 players with 20-character names: names shrink then cut off, nothing over
   await observer.waitFor(() => observer.playerView !== null, "hand 1");
 
   await expect(page.getByTestId("seat-name")).toHaveText(LONG_NAMES);
-  await expectNamesFit(page, "seat-name", '[data-testid="seat"]');
+  const cut = await expectSeatNamesCut(page);
+  expect(cut.filter((c) => c.cut).length, "20-character names are cut off").toBeGreaterThan(0);
   await expectNoOverlap(page, 8);
   await page.screenshot({ path: `${screenshots}/game-12-long-names-seats-1920x1080.png` });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expectNamesFit(page, "seat-name", '[data-testid="seat"]');
+  await expectSeatNamesCut(page);
   await expectNoOverlap(page, 8);
   await page.screenshot({ path: `${screenshots}/game-13-long-names-seats-1440x900.png` });
   await page.setViewportSize({ width: 1920, height: 1080 });
@@ -461,7 +498,7 @@ test("8 players with 20-character names: names shrink then cut off, nothing over
   await expect(page.getByTestId("result-pot")).toHaveCount(1);
   for (const size of [{ width: 1920, height: 1080 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(size);
-    await expectNamesFit(page, "seat-name", '[data-testid="seat"]');
+    await expectSeatNamesCut(page);
     await expectNamesFit(page, "result-headline", '[data-testid="hand-result"]');
     await expectNamesFit(page, "result-name", '[data-testid="hand-result"]');
     await expectNoOverlap(page, 8);
@@ -606,36 +643,18 @@ test("the host pauses and resumes with the Pause / Resume button", async ({ brow
   await context.close();
 });
 
-test("kick mid-hand needs a second tap, then the player is dropped", async ({ browser }) => {
+test("seats have no Kick button (CLB-103 brings it back), and a host kick mid-hand still drops the player", async ({ browser }) => {
   const { page, context, phones } = await setUp(browser, ["Ada", "Bob", "Cy"], { stack: 1000 });
   const [, , cy] = phones as [ScriptedPhone, ScriptedPhone, ScriptedPhone];
   await phones[0]!.waitFor(() => phones[0]!.playerView !== null, "hand 1");
-  const dialogs: string[] = [];
-  page.on("dialog", (d) => (dialogs.push(d.message()), void d.dismiss()));
-  const seat = seatOf(page, cy.playerId);
+  await expect(page.getByTestId("seat")).toHaveCount(3);
+  await expect(page.getByTestId("kick")).toHaveCount(0);
+  await expect(page.locator('[data-testid="seat"] button')).toHaveCount(0);
 
-  await seat.getByTestId("kick").click();
-  await expect(seat.getByTestId("kick-confirm")).toBeVisible();
-  await page.screenshot({ path: `${screenshots}/game-23-kick-confirm-1920x1080.png` });
-  await page.waitForTimeout(300);
-  expect(cy.closeCode, "one tap must not kick").toBeNull();
-
-  // Cancel puts the button back; nothing was sent.
-  await seat.getByTestId("cancel-confirm").click();
-  await expect(seat.getByTestId("kick")).toBeVisible();
-  expect(cy.closeCode).toBeNull();
-
-  // Tapping another seat's Kick moves the confirmation instead of kicking anyone.
-  await seat.getByTestId("kick").click();
-  await seatOf(page, phones[1]!.playerId).getByTestId("kick").click();
-  await expect(seat.getByTestId("kick")).toBeVisible();
-  expect(cy.closeCode).toBeNull();
-  await seat.getByTestId("kick").click();
-  await seat.getByTestId("kick-confirm").click();
+  await hostSend(page, { type: "kickPlayer", playerId: cy.playerId });
   await cy.waitFor(() => cy.closeCode !== null, "Cy's phone to be closed");
   expect(cy.closeCode).toBe(4003);
   expect(phones[1]!.closeCode).toBeNull();
-  expect(dialogs).toEqual([]);
   await page.screenshot({ path: `${screenshots}/game-24-after-kick-1920x1080.png` });
   await context.close();
 });
@@ -678,4 +697,104 @@ test("a server error from a host control is shown on the table", async ({ browse
   await expect(page.getByTestId("host-error")).toHaveCount(0);
   await expect(page.getByTestId("paused-banner")).toHaveCount(0);
   await context.close();
+});
+
+// ---- Seat design (CLB-102): every seat state on one table, at both TV sizes. ----
+
+/** The seed for the seat-states deal: in hand 1 the all-in player loses at showdown, so hand 2 has an Out seat. */
+const SEAT_STATES_SEED = 1;
+
+const seatStyle = (page: Page, playerId: string, selector: string, props: string[]) =>
+  seatOf(page, playerId).locator(selector).evaluate((el, ps) => {
+    const style = getComputedStyle(el);
+    return Object.fromEntries(ps.map((p) => [p, style.getPropertyValue(p)]));
+  }, props);
+
+async function screenshotBothSizes(page: Page, name: string, seats: number) {
+  for (const size of [{ width: 1920, height: 1080 }, { width: 1440, height: 900 }]) {
+    await page.setViewportSize(size);
+    await expectNoOverlap(page, seats);
+    await page.screenshot({ path: `${screenshots}/seats-${name}-${size.width}x${size.height}.png` });
+  }
+  await page.setViewportSize({ width: 1920, height: 1080 });
+}
+
+test("seat states: turn, blinds, folded, all in, disconnected, showdown and out, at 1920x1080 and 1440x900", async ({ browser }) => {
+  const server = await startSeededServer(SEAT_STATES_SEED, { nextHandDelayMs: 8000 });
+  const { page, context, phones } = await setUp(browser, ["Ada", "Bob 🤠", "Cy", "Dee"], { stack: 1000, server });
+  try {
+    const observer = phones[1]!;
+    const view = () => observer.playerView!.view.table;
+    await observer.waitFor(() => observer.playerView !== null, "hand 1");
+
+    // Hand 1: every seat starts with two card backs that use the real club logo.
+    await expect(page.getByTestId("seat-card-back")).toHaveCount(8);
+    const logos = await page.locator('[data-testid="seat-card-back"] img').evaluateAll((imgs) =>
+      imgs.map((img) => ({ src: new URL((img as HTMLImageElement).src).pathname, loaded: (img as HTMLImageElement).naturalWidth > 0 })));
+    expect(logos.every((l) => l.src === "/logo.png" && l.loaded), "card backs show the club logo").toBe(true);
+    await expect(page.locator(".seat .card, [data-testid='seat-hole-card']")).toHaveCount(0);
+    await expect(page.getByTestId("badge-D")).toHaveCount(1);
+    await expect(page.getByTestId("badge-SB")).toHaveCount(1);
+    await expect(page.getByTestId("badge-BB")).toHaveCount(1);
+
+    // The first to act folds, the next goes all in; then it is the third player's turn.
+    let folder = "";
+    let allIn = "";
+    const policy: Policy = (phone, legal) => {
+      if (folder === "" || phone.playerId === folder) return (folder = phone.playerId), { type: "fold" };
+      if (allIn === "" || phone.playerId === allIn) return (allIn = phone.playerId), { type: "allIn" };
+      return find(legal, "check") ? { type: "check" } : find(legal, "call") ? { type: "call" } : { type: "fold" };
+    };
+    await drive(phones, policy, () => allIn !== "" && view().players.some((p) => p.status === "allIn") && view().toAct !== allIn, observer);
+    const acting = view().toAct!;
+    phones.find((p) => p.playerId === folder)!.close();
+    await expect(seatOf(page, folder).getByTestId("seat-away")).toBeVisible();
+    await expect(seatOf(page, folder).getByTestId("seat-away")).toContainText("Phone disconnected");
+
+    // Turn: only the acting seat has a timer, and its chips box is solid pink with dark text, no glow.
+    await expect(page.getByTestId("turn-timer")).toHaveCount(1);
+    await expect(seatOf(page, acting).getByTestId("turn-countdown")).toHaveText(/^0:[0-3]\d$/);
+    expect(await seatStyle(page, acting, '[data-testid="seat-chips"]', ["background-color", "color", "box-shadow"])).toEqual({
+      "background-color": "rgb(255, 102, 196)", color: "rgb(26, 11, 34)", "box-shadow": "none",
+    });
+    expect((await seatStyle(page, allIn, '[data-testid="seat-chips"]', ["background-color"]))["background-color"]).toBe("rgb(23, 16, 42)");
+    // Folded: two dashed empty outlines instead of cards, and muted name and chips.
+    await expect(seatOf(page, folder)).toHaveAttribute("data-cards", "empty");
+    await expect(seatOf(page, folder).getByTestId("seat-empty-card")).toHaveCount(2);
+    expect((await seatStyle(page, folder, '[data-testid="seat-empty-card"] >> nth=0', ["border-top-style"]))["border-top-style"]).toBe("dashed");
+    expect((await seatStyle(page, folder, '[data-testid="seat-name"]', ["color"])).color).toBe("rgb(185, 169, 204)");
+    // All in: a pink banner across the cards, and "All in" in the chips box.
+    await expect(seatOf(page, allIn).getByTestId("seat-all-in-banner")).toHaveText("ALL IN");
+    await expect(seatOf(page, allIn).getByTestId("seat-chips-label")).toHaveText("All in");
+    await screenshotBothSizes(page, "1-turn-folded-all-in-disconnected", 4);
+
+    // Everyone left calls and checks it down to a showdown: the shown hands turn face up with the hand name.
+    const live = phones.filter((p) => p.playerId !== folder);
+    await drive(live, policy, () => view().handNumber === 1 && view().stage === "complete", observer);
+    await expect(page.getByTestId("hand-result")).toHaveAttribute("data-ended-by", "showdown");
+    const shown = await page.getByTestId("result-hand").evaluateAll((els) =>
+      els.map((el) => ({ id: el.getAttribute("data-player")!, category: el.querySelector('[data-testid="result-category"]')!.textContent!.trim() })));
+    expect(shown.length).toBeGreaterThanOrEqual(2);
+    await expect(page.locator('[data-testid="seat"][data-cards="faceUp"]')).toHaveCount(shown.length);
+    for (const hand of shown) {
+      await expect(seatOf(page, hand.id).getByTestId("seat-hole-card")).toHaveCount(2);
+      await expect(seatOf(page, hand.id).getByTestId("seat-hand-name")).toHaveText(hand.category.toUpperCase());
+    }
+    await expect(seatOf(page, folder).getByTestId("seat-hole-card")).toHaveCount(0);
+    await expect(page.getByTestId("turn-timer")).toHaveCount(0);
+    await screenshotBothSizes(page, "2-showdown", 4);
+
+    // Hand 2: the all-in player lost everything and is out: the whole seat faded, "Out" in the chips box.
+    const lost = view().players.find((p) => p.id === allIn)!;
+    expect(lost.stack + lost.bet, `seed ${SEAT_STATES_SEED}: the all-in player should lose hand 1`).toBe(0);
+    await observer.waitFor(() => view().handNumber === 2 && view().stage === "betting", "hand 2", 20_000);
+    await expect(page.getByTestId("hand-number")).toHaveText("Hand 2");
+    await expect(seatOf(page, allIn).getByTestId("seat-chips-label")).toHaveText("Out");
+    expect((await seatStyle(page, allIn, ":scope", ["opacity"])).opacity).toBe("0.4");
+    await expect(page.getByTestId("turn-timer")).toHaveCount(1);
+    await screenshotBothSizes(page, "3-out", 4);
+  } finally {
+    await context.close();
+    await server.close();
+  }
 });

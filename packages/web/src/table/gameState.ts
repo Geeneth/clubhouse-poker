@@ -158,8 +158,47 @@ export function resultDisplay(result: HandResultView, names: ReadonlyMap<string,
   return { handNumber: result.handNumber, endedBy: result.endedBy, headline, pots, hands, returned };
 }
 
-/** Seats laid out round an ellipse, as percentages of the table area; seat 0 at the bottom, clockwise. */
+/**
+ * Seats laid out round an ellipse, as percentages of the table area; seat 0 at the bottom, clockwise.
+ * The seat centres stay within 13.5%..86.5% of the height so a full-size seat (about a quarter of the
+ * table area's height) fits on screen at the top and bottom.
+ */
 export function seatPosition(index: number, count: number): { x: number; y: number } {
   const angle = Math.PI / 2 + (2 * Math.PI * index) / Math.max(1, count);
-  return { x: 50 + 42 * Math.cos(angle), y: 50 + 40 * Math.sin(angle) };
+  return { x: 50 + 42 * Math.cos(angle), y: 50 + 36.5 * Math.sin(angle) };
+}
+
+/** What the seat's two card slots show: card backs, empty dashed outlines (no cards), or the shown hand. */
+export type SeatCards =
+  | { readonly kind: "backs" }
+  | { readonly kind: "empty" }
+  | { readonly kind: "faceUp"; readonly hole: readonly CardView[]; readonly handName: string };
+
+export interface SeatDisplay {
+  readonly cards: SeatCards;
+  /** The pink "ALL IN" banner across the cards. */
+  readonly allInBanner: boolean;
+  /** The chips box: the stack, or a word ("All in", "Out") instead of it. */
+  readonly chips: { readonly kind: "amount"; readonly amount: number } | { readonly kind: "label"; readonly text: "All in" | "Out" };
+  /** Name and chips muted (folded while the hand is played). */
+  readonly muted: boolean;
+  /** The whole seat faded (busted). */
+  readonly out: boolean;
+}
+
+/**
+ * How one seat looks, from the table view and the hand result (if it is this hand's). Face-up cards come
+ * only from the result's revealed hands, which the server sends to the table only at showdown.
+ */
+export function seatDisplay(player: TablePlayerView, view: Pick<TableView, "stage">, display: ResultDisplay | null): SeatDisplay {
+  const status = statusText(player, view);
+  const shown = display?.endedBy === "showdown" ? display.hands.find((h) => h.playerId === player.id) : undefined;
+  const cards: SeatCards = shown
+    ? { kind: "faceUp", hole: shown.hole, handName: shown.category.toUpperCase() }
+    : player.status === "folded" || status === "Out"
+      ? { kind: "empty" }
+      : { kind: "backs" };
+  const chips: SeatDisplay["chips"] =
+    status === "All-in" ? { kind: "label", text: "All in" } : status === "Out" ? { kind: "label", text: "Out" } : { kind: "amount", amount: player.stack };
+  return { cards, allInBanner: status === "All-in", chips, muted: seatFolded(player, view), out: status === "Out" };
 }
