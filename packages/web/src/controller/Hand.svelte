@@ -19,6 +19,7 @@
     isMyTurn,
     me,
     potSize,
+    sliderMaxLabel,
     sliderPercent,
     turnControls,
     waitingText,
@@ -114,7 +115,7 @@
               />
               <div class="ends" aria-hidden="true">
                 <span data-testid="slider-min">Min {slider.min}</span>
-                <span data-testid="slider-max">All-in {slider.max}</span>
+                <span data-testid="slider-max">{sliderMaxLabel(slider)}</span>
               </div>
             </div>
           {/if}

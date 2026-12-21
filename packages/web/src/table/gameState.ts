@@ -60,13 +60,18 @@ export function seatBadges(view: TableView, playerId: string): SeatBadge[] {
   return badges;
 }
 
-export function statusText(player: TablePlayerView, view?: Pick<TableView, "stage">): string | null {
+/** What the seat helpers need from the table view: the stage, and whether the night is waiting for a rebuy. */
+export type SeatContext = Pick<TableView, "stage"> & Partial<Pick<TableView, "waitingForRebuy">>;
+
+export function statusText(player: TablePlayerView, view?: SeatContext): string | null {
   // Kicked mid-hand (CLB-105): the seat stays until the hand is settled, and says so the whole time.
   if (player.kicked) return "Kicked";
   const over = view?.stage === "complete";
-  // A player who lost their last chips stays "allIn" in the server's view until the next hand; once the
-  // hand is over with nothing left behind, they are out.
-  if (over && player.status === "allIn" && player.stack === 0 && player.bet === 0) return "Out";
+  // A player who lost their last chips at showdown stays "allIn" in the server's view until the next
+  // hand. They stay at full strength, cards face up, while the hand's result is on screen, and are Out
+  // once the next hand is dealt (CLB-106): the server then sends "out". If the next deal instead waits
+  // for a rebuy (one player has every chip), that is the moment the table moves on, so they are Out then.
+  if (over && player.status === "allIn" && player.stack === 0 && player.bet === 0 && view?.waitingForRebuy === true) return "Out";
   switch (player.status) {
     case "folded":
       // Once the hand is over, the fold and the all-in are history: the result says what happened.
@@ -81,7 +86,7 @@ export function statusText(player: TablePlayerView, view?: Pick<TableView, "stag
 }
 
 /** Whether a seat is dimmed as folded: only while the hand is still being played. A kicked seat stays dimmed until it leaves. */
-export function seatFolded(player: TablePlayerView, view: Pick<TableView, "stage">): boolean {
+export function seatFolded(player: TablePlayerView, view: SeatContext): boolean {
   if (player.kicked) return true;
   return player.status === "folded" && view.stage !== "complete";
 }
@@ -313,7 +318,7 @@ export interface SeatDisplay {
  * How one seat looks, from the table view and the hand result (if it is this hand's). Face-up cards come
  * only from the result's revealed hands, which the server sends to the table only at showdown.
  */
-export function seatDisplay(player: TablePlayerView, view: Pick<TableView, "stage">, display: ResultDisplay | null): SeatDisplay {
+export function seatDisplay(player: TablePlayerView, view: SeatContext, display: ResultDisplay | null): SeatDisplay {
   const status = statusText(player, view);
   const shown = display?.endedBy === "showdown" ? display.hands.find((h) => h.playerId === player.id) : undefined;
   const cards: SeatCards = shown

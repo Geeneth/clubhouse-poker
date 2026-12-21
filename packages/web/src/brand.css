@@ -6,6 +6,9 @@
   --cream: #f8f4ec;
   --muted: #b9a9cc;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  /* For text at weight 800 (TV seat names): system fonts that ship real heavy or bold faces, without the
+     system-ui alias (on some Linux machines it picks a font with no bold, which the browser fakes). */
+  --font-heavy: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Liberation Sans", sans-serif;
   color-scheme: dark;
 }
 
