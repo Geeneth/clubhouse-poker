@@ -100,7 +100,8 @@ test("two phones play a hand: cards, legal buttons, a raise with the amount cont
   await expect(range).toHaveAttribute("data-amount", "20");
   await expect(raise).toHaveText("Raise to 20");
   await expect(actor.getByTestId("slider-min")).toHaveText("Min 20");
-  await expect(actor.getByTestId("slider-max")).toHaveText("All-in 1000");
+  // All-in is the chips left (995, as in the Chips box), not the raise-to total (CLB-106).
+  await expect(actor.getByTestId("slider-max")).toHaveText("All-in 995");
   await range.focus();
   await actor.keyboard.press("ArrowRight");
   await expect(raise).toHaveText("Raise to 30");
@@ -112,8 +113,8 @@ test("two phones play a hand: cards, legal buttons, a raise with the amount cont
   await actor.keyboard.press("ArrowLeft");
   await expect(raise).toHaveText("Raise to 20");
   await actor.keyboard.press("End");
-  await expect(raise).toHaveText("All-in 1000");
-  await expect(range).toHaveAttribute("aria-valuetext", "All-in 1000");
+  await expect(raise).toHaveText("All-in 995");
+  await expect(range).toHaveAttribute("aria-valuetext", "All-in 995");
   await actor.keyboard.press("ArrowLeft");
   await expect(raise).toHaveText("Raise to 990");
   await actor.keyboard.press("Home");

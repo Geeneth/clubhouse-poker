@@ -12,6 +12,7 @@ import {
   waitingText,
   sizedAction,
   simpleButtons,
+  sliderMaxLabel,
   sliderPercent,
   sliderStops,
   turnControls,
@@ -174,15 +175,69 @@ describe("bet slider (CLB-101)", () => {
     const raise = betSlider(legal, 20)!;
     expect(betButton(raise, 0)).toEqual({ testid: "act-raise", label: "Raise to 40", action: { type: "raise", amount: 40 } });
     expect(betButton(raise, 3)).toEqual({ testid: "act-raise", label: "Raise to 100", action: { type: "raise", amount: 100 } });
-    expect(betButton(raise, raise.stops.length - 1)).toEqual({ testid: "act-raise", label: "All-in 990", action: { type: "raise", amount: 990 } });
+    expect(betButton(raise, raise.stops.length - 1)).toEqual({ testid: "act-raise", label: "All-in 990", action: { type: "allIn" } });
     const bet = betSlider([{ type: "check" }, { type: "bet", min: 20, max: 500 }, { type: "allIn", amount: 500 }], 20)!;
     expect(betButton(bet, 1)).toEqual({ testid: "act-bet", label: "Bet 40", action: { type: "bet", amount: 40 } });
     expect(betButton(bet, bet.stops.length - 1).label).toBe("All-in 500");
-    for (let i = 0; i < raise.stops.length; i++) {
+    for (let i = 0; i < raise.stops.length - 1; i++) {
       const b = betButton(raise, i);
       const amount = (b.action as { amount: number }).amount;
       expect(b.label.endsWith(` ${amount}`)).toBe(true);
     }
+  });
+
+  // CLB-106: the big blind has 10 in already and 990 behind, so the raise runs up to 1000 in total.
+  const bigBlind: LegalActionView[] = [
+    { type: "fold" },
+    { type: "call", amount: 10 },
+    { type: "raise", min: 40, max: 1000 },
+    { type: "allIn", amount: 990 },
+  ];
+
+  it("labels every all-in with the chips left, not the raise-to total (CLB-106)", () => {
+    const s = betSlider(bigBlind, 20)!;
+    expect(s.max).toBe(1000);
+    expect(s.allIn).toBe(990);
+    expect(sliderMaxLabel(s)).toBe("All-in 990");
+    expect(betButton(s, s.stops.length - 1).label).toBe("All-in 990");
+    // The stop below the top is still a plain raise to that total.
+    expect(betButton(s, s.stops.length - 2)).toEqual({ testid: "act-raise", label: "Raise to 980", action: { type: "raise", amount: 980 } });
+    // The all-in-only button too.
+    expect(turnControls([{ type: "fold" }, { type: "call", amount: 20 }, { type: "allIn", amount: 30 }], 20).allIn?.label).toBe("All-in 30");
+  });
+
+  it("the top of the slider sends the all-in action, not a raise or bet to the maximum (CLB-106)", () => {
+    const raise = betSlider(bigBlind, 20)!;
+    expect(betButton(raise, raise.stops.length - 1).action).toEqual({ type: "allIn" });
+    expect(betButton(raise, 9999).action).toEqual({ type: "allIn" });
+    const bet = betSlider([{ type: "fold" }, { type: "check" }, { type: "bet", min: 20, max: 500 }, { type: "allIn", amount: 500 }], 20)!;
+    expect(betButton(bet, bet.stops.length - 1)).toEqual({ testid: "act-bet", label: "All-in 500", action: { type: "allIn" } });
+    // Every other stop sends exactly the amount it shows.
+    for (let i = 0; i < raise.stops.length - 1; i++) expect(betButton(raise, i).action).toEqual({ type: "raise", amount: raise.stops[i] });
+  });
+
+  it("without all-in on offer, the top of the slider is a plain raise to the maximum", () => {
+    const s = betSlider([{ type: "fold" }, { type: "raise", min: 40, max: 100 }], 20)!;
+    expect(s.allIn).toBeNull();
+    expect(sliderMaxLabel(s)).toBe("Max 100");
+    expect(betButton(s, s.stops.length - 1)).toEqual({ testid: "act-raise", label: "Raise to 100", action: { type: "raise", amount: 100 } });
+  });
+
+  it("facing a bet you can only call all in, shows one button for it: Call N (CLB-106)", () => {
+    // Facing a shove for more than the stack: calling puts the last 990 in.
+    const shoved = turnControls([{ type: "fold" }, { type: "call", amount: 990 }, { type: "allIn", amount: 990 }], 20);
+    expect(shoved).toEqual({
+      slider: null,
+      allIn: null,
+      fold: { testid: "act-fold", label: "Fold", action: { type: "fold" } },
+      checkCall: { testid: "act-call", label: "Call 990", action: { type: "call" } },
+    });
+    // Calling exactly the whole stack (the raise still open) is the same move: still one button.
+    const exact = turnControls([{ type: "fold" }, { type: "call", amount: 50 }, { type: "allIn", amount: 50 }], 20);
+    expect(exact.allIn).toBeNull();
+    expect(exact.checkCall?.label).toBe("Call 50");
+    // With chips left over after calling, All-in is a different move and keeps its own button.
+    expect(turnControls([{ type: "fold" }, { type: "call", amount: 20 }, { type: "allIn", amount: 30 }], 20).allIn).not.toBeNull();
   });
 
   it("keeps an out-of-range stop on the slider", () => {
