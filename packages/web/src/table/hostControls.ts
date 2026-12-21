@@ -29,9 +29,18 @@ export const pauseLabel = (paused: boolean): string => (paused ? "Resume" : "Pau
 // The host's seat panel (CLB-103): clicking a seat opens its panel; only one is open at a time.
 export type OpenSeat = string | null;
 
-/** A click on a seat: opens its panel, or closes it if it was already open (another seat's panel closes). */
-export const toggleSeat = (open: OpenSeat, playerId: string): OpenSeat => (open === playerId ? null : playerId);
+/** Whether a seat has a panel to open: not for a player already kicked this hand (CLB-105), who can't be kicked again. */
+export const seatOpens = (player: { readonly kicked: boolean }): boolean => !player.kicked;
 
-/** Close the panel once its player has left the table. */
-export const seatStillThere = (open: OpenSeat, playerIds: readonly string[]): OpenSeat =>
-  open !== null && playerIds.includes(open) ? open : null;
+/**
+ * A click on a seat: opens its panel, or closes it if it was already open (another seat's panel closes).
+ * A kicked seat opens nothing and leaves any open panel as it is.
+ */
+export const toggleSeat = (open: OpenSeat, player: { readonly id: string; readonly kicked: boolean }): OpenSeat =>
+  !seatOpens(player) ? open : open === player.id ? null : player.id;
+
+/** Close the panel once its player has left the table, or has been kicked (the seat stays until the hand ends). */
+export const seatStillThere = (
+  open: OpenSeat,
+  players: readonly { readonly id: string; readonly kicked: boolean }[],
+): OpenSeat => (open !== null && players.some((p) => p.id === open && seatOpens(p)) ? open : null);

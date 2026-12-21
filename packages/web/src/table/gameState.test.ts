@@ -6,7 +6,7 @@ import { SEAT_PANEL, seatOptionsLabel, seatPanelRect } from "./gameState";
 import { blindClock, categoryName, formatClock, potLabels, resultDisplay, seatBadges, seatDisplay, seatFolded, statusText, totalPot, turnMsLeft } from "./gameState";
 
 function player(id: string, over: Partial<TablePlayerView> = {}): TablePlayerView {
-  return { id, nickname: id, seat: 0, stack: 100, bet: 0, status: "active", connected: true, ...over };
+  return { id, nickname: id, seat: 0, stack: 100, bet: 0, status: "active", connected: true, kicked: false, ...over };
 }
 
 function view(over: Partial<TableView> = {}): TableView {
@@ -328,5 +328,40 @@ describe("seat panel (CLB-103)", () => {
 
   test("the seat button is labelled 'Options for NAME'", () => {
     expect(seatOptionsLabel("Ada")).toBe("Options for Ada");
+  });
+
+  test("a kicked seat has no options, and its label says it was kicked (CLB-105)", () => {
+    expect(seatOptionsLabel("Bob", true)).toBe("Bob, kicked");
+    expect(seatOptionsLabel("Bob", false)).toBe("Options for Bob");
+  });
+});
+
+describe("kicked seat (CLB-105)", () => {
+  // As the server sends a player kicked mid-hand: folded, disconnected, kicked, until the hand is settled.
+  const kicked = player("b", { status: "folded", connected: false, kicked: true, stack: 380 });
+
+  test("reads Kicked, not Folded, while the hand is played and once it is over", () => {
+    expect(statusText(kicked, { stage: "betting" })).toBe("Kicked");
+    expect(statusText(kicked, { stage: "complete" })).toBe("Kicked");
+    expect(statusText(player("b", { status: "folded", connected: false }), { stage: "betting" })).toBe("Folded");
+  });
+
+  test("shows Kicked in the chips box, dimmed like a folded seat, with no cards", () => {
+    for (const stage of ["betting", "complete"] as const) {
+      expect(seatDisplay(kicked, { stage }, null)).toEqual({
+        cards: { kind: "empty" },
+        allInBanner: false,
+        chips: { kind: "label", text: "Kicked" },
+        muted: true,
+        out: false,
+      });
+    }
+    expect(seatFolded(kicked, { stage: "complete" })).toBe(true);
+  });
+
+  test("a kicked player who was all in shows Kicked, not All in or Out", () => {
+    const wasAllIn = player("b", { status: "allIn", stack: 0, bet: 0, kicked: true });
+    expect(seatDisplay(wasAllIn, { stage: "betting" }, null)).toMatchObject({ allInBanner: false, chips: { kind: "label", text: "Kicked" }, out: false });
+    expect(seatDisplay(wasAllIn, { stage: "complete" }, null)).toMatchObject({ chips: { kind: "label", text: "Kicked" }, out: false });
   });
 });
