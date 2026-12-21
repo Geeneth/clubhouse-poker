@@ -275,6 +275,11 @@ export interface TablePlayerView {
   readonly status: "active" | "allIn" | "folded" | "out";
   /** False while the player's phone is disconnected. The game goes on without waiting for them. */
   readonly connected: boolean;
+  /**
+   * True for a player the host kicked during this hand (CLB-105). They stay in their seat, folded, until
+   * the hand is settled and they leave the table; until then they can't be kicked again.
+   */
+  readonly kicked: boolean;
 }
 
 /** One pot (the main pot or a side pot) and who may win it. */

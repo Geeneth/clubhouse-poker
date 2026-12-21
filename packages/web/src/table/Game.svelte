@@ -5,7 +5,7 @@
   import FitText from "../lib/FitText.svelte";
   import type { HandResultView, TableView } from "@clubhouse/server/protocol";
   import type { ServerClock } from "../lib/clock";
-  import { CONFIRM_MS, END_NIGHT, pauseLabel, sameTarget, seatStillThere, stillValid, tap, toggleSeat, type Armed, type OpenSeat } from "./hostControls";
+  import { CONFIRM_MS, END_NIGHT, pauseLabel, sameTarget, seatOpens, seatStillThere, stillValid, tap, toggleSeat, type Armed, type OpenSeat } from "./hostControls";
   import {
     blindClock,
     cardIsRed,
@@ -73,15 +73,17 @@
   $effect(() => {
     const ids = view.players.map((p) => p.id);
     if (stillValid(armed, ids) !== armed) armed = null;
-    if (seatStillThere(openSeat, ids) !== openSeat) openSeat = null;
+    if (seatStillThere(openSeat, view.players) !== openSeat) openSeat = null;
   });
 
   // Clicking a seat opens a small panel under it with "Kick NAME" and "Cancel"; only one is open at a time.
   let openSeat = $state<OpenSeat>(null);
   let cancelButton = $state<HTMLButtonElement | undefined>();
   const seatButtons: Record<string, HTMLButtonElement> = {};
-  async function clickSeat(playerId: string) {
-    openSeat = toggleSeat(openSeat, playerId);
+  async function clickSeat(player: { readonly id: string; readonly kicked: boolean }) {
+    // A kicked seat (CLB-105) opens no panel: they can't be kicked twice.
+    if (!seatOpens(player)) return;
+    openSeat = toggleSeat(openSeat, player);
     if (openSeat !== null) {
       // Move focus into the panel (onto Cancel, the safe choice) so a keyboard user can reach it.
       await nextFrame();
@@ -254,18 +256,20 @@
         class:out={seat.out}
         class:selected={openSeat === player.id}
         style="left: {px(slot.x)}; top: {px(slot.y)}"
-        aria-label={seatOptionsLabel(player.nickname)}
+        aria-label={seatOptionsLabel(player.nickname, player.kicked)}
         aria-describedby="seat-info-{i}"
-        aria-expanded={openSeat === player.id}
+        aria-disabled={player.kicked ? "true" : undefined}
+        aria-expanded={player.kicked ? undefined : openSeat === player.id}
         aria-controls={openSeat === player.id ? "seat-panel" : undefined}
         bind:this={seatButtons[player.id]}
-        onclick={() => clickSeat(player.id)}
+        onclick={() => clickSeat(player)}
         data-testid="seat"
         data-player={player.id}
         data-side={slot.side}
         data-turn={turn}
         data-status={player.status}
         data-connected={player.connected}
+        data-kicked={player.kicked}
         data-cards={seat.cards.kind}
       >
         <span class="seat-cards">
@@ -864,7 +868,12 @@
     color: #1a0b22;
   }
   .seat.muted .seat-name,
-  .seat.muted .seat-chips {
+  .seat.muted .seat-chips,
+  .seat.muted .chips-label {
     color: var(--muted);
+  }
+  /* A kicked seat (CLB-105) has no panel to open. */
+  .seat[aria-disabled="true"] {
+    cursor: default;
   }
 </style>
