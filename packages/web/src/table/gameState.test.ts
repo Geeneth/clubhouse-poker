@@ -73,10 +73,16 @@ describe("game view helpers", () => {
     expect(statusText(player("a", { status: "out" }))).toBe("Out");
   });
 
-  test("a player with nothing left after the hand is over reads as Out, not All-in", () => {
+  test("a player who loses their last chips at showdown has no status until the next deal, then is Out (CLB-106)", () => {
     const broke = player("a", { status: "allIn", stack: 0 });
-    expect(statusText(broke, { stage: "complete" })).toBe("Out");
     expect(statusText(broke, { stage: "betting" })).toBe("All-in");
+    // The hand is over and its result is up: not Out yet, and not All-in either.
+    expect(statusText(broke, { stage: "complete" })).toBeNull();
+    expect(statusText(broke, { stage: "complete", waitingForRebuy: false })).toBeNull();
+    // The next hand is dealt: the server says "out".
+    expect(statusText(player("a", { status: "out", stack: 0 }), { stage: "betting" })).toBe("Out");
+    // Instead of a deal, the night waits for a rebuy: the table has moved on, so they are Out now.
+    expect(statusText(broke, { stage: "complete", waitingForRebuy: true })).toBe("Out");
   });
 
   test("once the hand is over nobody shows All-in or Folded, and a folded seat is not dimmed", () => {
@@ -265,16 +271,31 @@ describe("seat display", () => {
     expect(seatDisplay(player("a", { status: "allIn", stack: 200, bet: 0 }), complete, null)).toMatchObject({ allInBanner: false, chips: { kind: "amount", amount: 200 } });
   });
 
-  test("out: faded, no cards and 'Out' in the chips box, including an all-in player who lost everything", () => {
+  test("out: faded, no cards and 'Out' in the chips box", () => {
     expect(seatDisplay(player("a", { status: "out", stack: 0 }), betting, null)).toEqual({
       cards: { kind: "empty" }, allInBanner: false, chips: { kind: "label", text: "Out" }, muted: false, out: true,
     });
-    expect(seatDisplay(player("a", { status: "allIn", stack: 0, bet: 0 }), complete, null)).toMatchObject({ out: true, chips: { kind: "label", text: "Out" } });
+    // Waiting for a rebuy instead of the next deal: the player who lost everything is out now.
+    expect(seatDisplay(player("a", { status: "allIn", stack: 0, bet: 0 }), { stage: "complete", waitingForRebuy: true }, null)).toMatchObject({
+      out: true, chips: { kind: "label", text: "Out" },
+    });
+  });
+
+  test("busted at showdown: full strength with the cards face up until the next deal, then Out (CLB-106)", () => {
+    const broke = player("b", { status: "allIn", stack: 0, bet: 0 });
+    expect(seatDisplay(broke, complete, shownA)).toEqual({
+      cards: { kind: "faceUp", hole: [c(2, "clubs"), c(3, "clubs")], handName: "PAIR" },
+      allInBanner: false,
+      chips: { kind: "amount", amount: 0 },
+      muted: false,
+      out: false,
+    });
+    expect(seatDisplay(player("b", { status: "out", stack: 0 }), betting, null)).toMatchObject({ cards: { kind: "empty" }, out: true, chips: { kind: "label", text: "Out" } });
   });
 
   test("showdown: shown hands turn face up with the hand name in capitals; others don't", () => {
     expect(seatDisplay(player("a"), complete, shownA).cards).toEqual({ kind: "faceUp", hole: [c(14, "spades"), c(13, "hearts")], handName: "TWO PAIR" });
-    expect(seatDisplay(player("b", { status: "allIn", stack: 0, bet: 0 }), complete, shownA)).toMatchObject({ cards: { kind: "faceUp", handName: "PAIR" }, out: true });
+    expect(seatDisplay(player("b", { status: "allIn", stack: 0, bet: 0 }), complete, shownA)).toMatchObject({ cards: { kind: "faceUp", handName: "PAIR" }, out: false });
     expect(seatDisplay(player("c", { status: "folded" }), complete, shownA).cards).toEqual({ kind: "empty" });
   });
 

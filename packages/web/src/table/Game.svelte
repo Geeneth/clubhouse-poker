@@ -762,7 +762,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: calc(24 * var(--s));
-    font-weight: 700;
+    /* Weight 800, as in the spec (CLB-106). The page's system-ui font can resolve to one with no bold face
+       at all (so the browser fakes it), so names use fonts that have real heavy or bold faces. */
+    font-family: var(--font-heavy);
+    font-weight: 800;
     color: var(--cream);
   }
   .away-mark {

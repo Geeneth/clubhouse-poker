@@ -222,6 +222,11 @@ export interface BetSlider {
   readonly max: number;
   /** Every amount the slider can land on, lowest first; the last is `max` (all-in). */
   readonly stops: readonly number[];
+  /**
+   * The chips the player has left, which is what going all-in puts in (CLB-106): the server's all-in
+   * amount. Null if the server didn't offer all-in (then the top stop is a plain bet or raise to `max`).
+   */
+  readonly allIn: number | null;
 }
 
 /** The amounts from min to max in steps of `step`, always ending on max. */
@@ -233,6 +238,12 @@ export function sliderStops(min: number, max: number, step: number): number[] {
   return out;
 }
 
+/** The chips going all-in puts in (the player's chips left), or null when all-in isn't legal. */
+export function allInAmount(actions: readonly LegalActionView[]): number | null {
+  for (const a of actions) if (a.type === "allIn") return a.amount;
+  return null;
+}
+
 /**
  * The slider, or null when there's nothing to size: no bet or raise is legal, or the player's stack
  * only reaches the minimum raise (then the only bigger move is all-in, shown as one button).
@@ -240,7 +251,7 @@ export function sliderStops(min: number, max: number, step: number): number[] {
 export function betSlider(actions: readonly LegalActionView[], bigBlind: number): BetSlider | null {
   const sized = sizedAction(actions);
   if (!sized || sized.max <= sized.min) return null;
-  return { type: sized.type, min: sized.min, max: sized.max, stops: sliderStops(sized.min, sized.max, bigBlind) };
+  return { type: sized.type, min: sized.min, max: sized.max, stops: sliderStops(sized.min, sized.max, bigBlind), allIn: allInAmount(actions) };
 }
 
 /** A button on your own turn: what it says and exactly what it sends. */
@@ -250,15 +261,23 @@ export interface TurnButton {
   readonly action: PlayerAction;
 }
 
+/** What the top of the slider says: "All-in 990", the chips left (CLB-106); "Max N" if all-in isn't offered. */
+export function sliderMaxLabel(slider: BetSlider): string {
+  return slider.allIn !== null ? `All-in ${slider.allIn}` : `Max ${slider.max}`;
+}
+
 /**
- * The big pink button for the slider at stop `index`: "Bet 40" or "Raise to 40", and "All-in 990" at
- * the top. The label's number is always the amount sent.
+ * The big pink button for the slider at stop `index`: "Bet 40" or "Raise to 40". At the top it is
+ * "All-in 990" with the chips left, and sends the all-in action (CLB-106), so the hand log says all in.
+ * The label's number is always the amount sent (for all-in, the chips put in).
  */
 export function betButton(slider: BetSlider, index: number): TurnButton {
   const i = Math.min(slider.stops.length - 1, Math.max(0, Number.isFinite(index) ? Math.round(index) : 0));
   const amount = slider.stops[i]!;
-  const label = amount === slider.max ? `All-in ${amount}` : slider.type === "bet" ? `Bet ${amount}` : `Raise to ${amount}`;
-  return { testid: `act-${slider.type}`, label, action: { type: slider.type, amount } };
+  const testid = `act-${slider.type}`;
+  if (amount === slider.max && slider.allIn !== null) return { testid, label: `All-in ${slider.allIn}`, action: { type: "allIn" } };
+  const label = slider.type === "bet" ? `Bet ${amount}` : `Raise to ${amount}`;
+  return { testid, label, action: { type: slider.type, amount } };
 }
 
 /** What your own turn shows, from the legal actions the server sent. */
@@ -266,7 +285,8 @@ export interface TurnControls {
   readonly slider: BetSlider | null;
   /**
    * The big pink button when there's no slider: all-in, when the player can only call or go all-in.
-   * Null when there's a slider (its button comes from betButton) or all-in isn't legal.
+   * Null when there's a slider (its button comes from betButton) or all-in isn't legal, and when
+   * calling already puts the player all in: then "Call N" is the one button for it (CLB-106).
    */
   readonly allIn: TurnButton | null;
   readonly fold: TurnButton | null;
@@ -279,11 +299,14 @@ export function turnControls(actions: readonly LegalActionView[], bigBlind: numb
   let allIn: TurnButton | null = null;
   let fold: TurnButton | null = null;
   let checkCall: TurnButton | null = null;
+  const call = actions.find((a) => a.type === "call");
+  // Calling for everything left is the same move as going all-in: show it once, as "Call N".
+  const callIsAllIn = call !== undefined && call.type === "call" && call.amount === allInAmount(actions);
   for (const b of simpleButtons(actions)) {
     const button = { testid: `act-${b.kind}`, label: b.label, action: b.action };
     if (b.kind === "fold") fold = button;
     else if (b.kind === "check" || b.kind === "call") checkCall = button;
-    else if (b.kind === "allIn" && slider === null) allIn = button;
+    else if (b.kind === "allIn" && slider === null && !callIsAllIn) allIn = button;
   }
   return { slider, allIn, fold, checkCall };
 }

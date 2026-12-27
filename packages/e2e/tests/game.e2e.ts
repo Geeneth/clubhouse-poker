@@ -882,6 +882,32 @@ const seatStyle = (page: Page, playerId: string, selector: string, props: string
     return Object.fromEntries(ps.map((p) => [p, style.getPropertyValue(p)]));
   }, props);
 
+/**
+ * Seat names render at weight 800 (CLB-106), in a real bold or heavier face: Chrome reports the font it
+ * actually drew each name with, and a regular face the browser only fakes bold for doesn't count.
+ */
+async function expectHeavySeatNames(page: Page) {
+  const weights = await page.getByTestId("seat-name").evaluateAll((els) => els.map((el) => getComputedStyle(el).fontWeight));
+  expect(weights.length).toBeGreaterThan(0);
+  expect(weights.every((w) => w === "800"), `seat name weights: ${weights.join(", ")}`).toBe(true);
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("DOM.enable");
+    await cdp.send("CSS.enable");
+    const { root } = await cdp.send("DOM.getDocument", { depth: -1 });
+    const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector: '[data-testid="seat-name"]' });
+    expect(nodeIds.length).toBe(weights.length);
+    for (const nodeId of nodeIds) {
+      const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
+      // The face that drew most of the name (an emoji in it comes from an emoji font).
+      const main = [...fonts].sort((a, b) => b.glyphCount - a.glyphCount)[0]!;
+      expect(`${main.familyName} ${main.postScriptName ?? ""}`, "seat name drawn in a real bold or heavy face").toMatch(/bold|black|heavy/i);
+    }
+  } finally {
+    await cdp.detach();
+  }
+}
+
 async function screenshotBothSizes(page: Page, name: string, seats: number) {
   for (const size of [{ width: 1920, height: 1080 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(size);
@@ -908,6 +934,7 @@ test("seat states: turn, blinds, folded, all in, disconnected, showdown and out,
     await expect(page.getByTestId("badge-D")).toHaveCount(1);
     await expect(page.getByTestId("badge-SB")).toHaveCount(1);
     await expect(page.getByTestId("badge-BB")).toHaveCount(1);
+    await expectHeavySeatNames(page);
 
     // The first to act folds, the next goes all in; then it is the third player's turn.
     let folder = "";
@@ -954,6 +981,18 @@ test("seat states: turn, blinds, folded, all in, disconnected, showdown and out,
     }
     await expect(seatOf(page, folder).getByTestId("seat-hole-card")).toHaveCount(0);
     await expect(page.getByTestId("turn-timer")).toHaveCount(0);
+    // The all-in player lost their last chips at this showdown (CLB-106): until the next deal their seat
+    // stays at full strength, cards face up with the hand name, 0 chips and no "Out" yet.
+    const busted = view().players.find((p) => p.id === allIn)!;
+    expect(busted.stack + busted.bet, `seed ${SEAT_STATES_SEED}: the all-in player should lose hand 1`).toBe(0);
+    await expect(seatOf(page, allIn)).toHaveAttribute("data-cards", "faceUp");
+    await expect(seatOf(page, allIn).getByTestId("seat-hole-card")).toHaveCount(2);
+    await expect(seatOf(page, allIn).getByTestId("seat-stack")).toHaveText("0");
+    await expect(seatOf(page, allIn).getByTestId("seat-chips-label")).toHaveCount(0);
+    await expect(seatOf(page, allIn).getByTestId("seat-status")).toHaveCount(0);
+    expect((await seatStyle(page, allIn, ":scope", ["opacity"])).opacity).toBe("1");
+    expect((await seatStyle(page, allIn, '[data-testid="seat-name"]', ["color"])).color).toBe("rgb(248, 244, 236)");
+    expect(view().handNumber, "still hand 1 while the busted seat was checked").toBe(1);
     await screenshotBothSizes(page, "2-showdown", 4);
 
     // Hand 2: the all-in player lost everything and is out: the whole seat faded, "Out" in the chips box.
