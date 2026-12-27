@@ -65,6 +65,7 @@ describe("tableView", () => {
       toAct: idAt(h.toAct!),
       turnEndsAt: NOW + 30_000,
       turnId: room().turn!.id,
+      turnMs: 30_000,
       players: joined.map((j, seat) => ({
         id: j.playerId,
         nickname: j.nickname,

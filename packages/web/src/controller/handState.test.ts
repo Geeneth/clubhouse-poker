@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { LegalActionView, PlayerView, TablePlayerView } from "@clubhouse/server/protocol";
 import {
+  myTurnKey,
+  noWarnBuzz,
+  warnBuzz,
   actMessage,
   amountToCall,
   applyError,
@@ -51,6 +54,7 @@ function view(over: { legal?: LegalActionView[]; toAct?: string | null; turnId?:
       toAct: over.toAct === undefined ? "me" : over.toAct,
       turnEndsAt: 1000,
       turnId: over.turnId === undefined ? 3 : over.turnId,
+      turnMs: 30_000,
       players: [player("me", 980, 10), player("you", 980, 20)],
       waitingForRebuy: false,
       paused: over.paused ?? false,
@@ -329,7 +333,55 @@ describe("footerFor (CLB-100 waiting screen)", () => {
 
 describe("phone effect keys (CLB-109)", () => {
   it("your hole cards are one thing that arrives (they flip together); none when you're not dealt in", () => {
-    expect(phoneFxKeys(view(), true)).toEqual({ hand: 1, fromView: true, stageComplete: false, keys: ["hole:cards"] });
-    expect(phoneFxKeys({ ...view(), hole: null }, true).keys).toEqual([]);
+    expect(phoneFxKeys(view({ toAct: "you" }), true)).toEqual({ hand: 1, fromView: true, stageComplete: false, keys: ["hole:cards"] });
+    expect(phoneFxKeys({ ...view({ toAct: "you" }), hole: null }, true).keys).toEqual([]);
+  });
+
+  it("your turn is a thing that arrives, once per turn (CLB-111)", () => {
+    expect(phoneFxKeys(view(), true).keys).toEqual(["hole:cards", "turn:3"]);
+    expect(phoneFxKeys(view({ turnId: 4 }), true).keys).toEqual(["hole:cards", "turn:4"]);
+    expect(phoneFxKeys(view({ toAct: "you" }), true).keys).toEqual(["hole:cards"]);
+    expect(phoneFxKeys(view({ turnId: null }), true).keys).toEqual(["hole:cards"]);
+  });
+});
+
+describe("warnBuzz (CLB-111)", () => {
+  const run = (samples: Array<[string | null, number | null]>) => {
+    let state = noWarnBuzz;
+    const buzzes: number[] = [];
+    samples.forEach(([turn, left], i) => {
+      const next = warnBuzz(state, turn, left);
+      state = next.state;
+      if (next.buzz) buzzes.push(i);
+    });
+    return buzzes;
+  };
+
+  it("buzzes once when the time left reaches 10 seconds", () => {
+    expect(run([["1:3", 30_000], ["1:3", 10_250], ["1:3", 10_000], ["1:3", 9_750], ["1:3", 5_000], ["1:3", 0]])).toEqual([2]);
+  });
+
+  it("buzzes at most once per turn, even across a pause and resume", () => {
+    // Paused at 12s (no time left while paused), resumed with 12s, then reaches 10s once.
+    expect(run([["1:3", 15_000], ["1:3", 12_000], ["1:3", null], ["1:3", null], ["1:3", 12_000], ["1:3", 9_900], ["1:3", null], ["1:3", 9_900], ["1:3", 4_000]])).toEqual([5]);
+  });
+
+  it("buzzes again on the next turn of this player", () => {
+    expect(run([["1:3", 11_000], ["1:3", 9_000], [null, null], ["1:5", 30_000], ["1:5", 10_000]])).toEqual([1, 4]);
+  });
+
+  it("does not buzz for a turn first seen with 10 seconds or less left", () => {
+    expect(run([["1:3", 9_000], ["1:3", 8_000], ["1:3", 1_000]])).toEqual([]);
+    expect(run([["1:3", null], ["1:3", 9_000], ["1:3", 8_000]])).toEqual([]);
+  });
+
+  it("never buzzes when it isn't this player's turn", () => {
+    expect(run([[null, 30_000], [null, 9_000]])).toEqual([]);
+  });
+
+  it("keys the turn by hand and turn id, only on this player's turn", () => {
+    expect(myTurnKey(view({ legal }))).toBe("1:3");
+    expect(myTurnKey(view({ toAct: "you" }))).toBeNull();
+    expect(myTurnKey(view({ turnId: null }))).toBeNull();
   });
 });

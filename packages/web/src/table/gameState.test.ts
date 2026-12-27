@@ -3,7 +3,7 @@ import type { TablePlayerView, TableView } from "@clubhouse/server/protocol";
 import type { HandResultView } from "@clubhouse/server/protocol";
 import { BET_PILL, betRect, BOARD_CARD, formatChips, MIDDLE, OVAL, overlaps, seatLayout, seatRect, SEAT, sidePotLine, STAGE } from "./gameState";
 import { SEAT_PANEL, seatOptionsLabel, seatPanelRect, tableFxKeys } from "./gameState";
-import { blindClock, categoryName, formatClock, potLabels, resultDisplay, seatBadges, seatDisplay, seatFolded, statusText, totalPot, turnMsLeft } from "./gameState";
+import { blindClock, categoryName, formatClock, potLabels, resultDisplay, seatBadges, seatDisplay, seatFolded, statusText, totalPot, turnMsLeft, turnShare, turnWarning, warnSecond, TURN_WARN_MS } from "./gameState";
 
 function player(id: string, over: Partial<TablePlayerView> = {}): TablePlayerView {
   return { id, nickname: id, seat: 0, stack: 100, bet: 0, status: "active", connected: true, kicked: false, ...over };
@@ -13,7 +13,7 @@ function view(over: Partial<TableView> = {}): TableView {
   return {
     handNumber: 1, street: "flop", stage: "betting", board: [], pot: 0, pots: [], currentBet: 0,
     blinds: { small: 1, big: 2 }, blindLevel: 1, nextBlindLevelAt: null, button: "a", smallBlind: "b", bigBlind: "c",
-    toAct: "a", turnEndsAt: null, turnId: 1, players: [player("a"), player("b"), player("c")],
+    toAct: "a", turnEndsAt: null, turnId: 1, turnMs: 30_000, players: [player("a"), player("b"), player("c")],
     waitingForRebuy: false, paused: false, pausedTurnMsLeft: null, pausedBlindMsLeft: null, ...over,
   };
 }
@@ -403,5 +403,41 @@ describe("table effect keys (CLB-109)", () => {
     });
     expect(tableFxKeys(v, { ...showdown, handNumber: 0 }, false).keys).not.toContain("show:a");
     expect(tableFxKeys(v, { ...showdown, endedBy: "fold", revealed: [] }, false).keys).not.toContain("show:a");
+  });
+});
+
+describe("turn bar and last-seconds warning (CLB-111)", () => {
+  test("the bar is the share of the turn left, from the server's deadline", () => {
+    const v = view({ turnEndsAt: 21_000, turnMs: 30_000 }); // 20s left on the corrected clock
+    expect(turnShare(turnMsLeft(v, left)!, v.turnMs)).toBeCloseTo(2 / 3);
+    expect(turnShare(30_000, 30_000)).toBe(1);
+    expect(turnShare(0, 30_000)).toBe(0);
+    expect(turnShare(40_000, 30_000)).toBe(1);
+    expect(turnShare(-5, 30_000)).toBe(0);
+    expect(turnShare(5_000, 0)).toBe(0);
+  });
+
+  test("paused: the bar freezes at the paused time left, and resumes from the new deadline", () => {
+    const paused = view({ paused: true, turnEndsAt: 5000, pausedTurnMsLeft: 12_000, turnMs: 30_000 });
+    expect(turnShare(turnMsLeft(paused, left)!, paused.turnMs)).toBeCloseTo(0.4);
+    const resumed = view({ turnEndsAt: 13_000, turnMs: 30_000 });
+    expect(turnShare(turnMsLeft(resumed, left)!, resumed.turnMs)).toBeCloseTo(0.4);
+  });
+
+  test("the warning starts at 10 seconds left and is off when nobody is to act", () => {
+    expect(TURN_WARN_MS).toBe(10_000);
+    expect(turnWarning(10_001)).toBe(false);
+    expect(turnWarning(10_000)).toBe(true);
+    expect(turnWarning(0)).toBe(true);
+    expect(turnWarning(null)).toBe(false);
+  });
+
+  test("the nudge's second changes once a second during the warning only", () => {
+    expect(warnSecond(12_000)).toBeNull();
+    expect(warnSecond(null)).toBeNull();
+    expect(warnSecond(10_000)).toBe(10);
+    expect(warnSecond(9_500)).toBe(10);
+    expect(warnSecond(9_000)).toBe(9);
+    expect(warnSecond(200)).toBe(1);
   });
 });

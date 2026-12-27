@@ -41,6 +41,7 @@ function view(
       toAct: "you",
       turnEndsAt: 1000,
       turnId: 3,
+      turnMs: 30_000,
       players: [over.me ?? seat("me", 980, 20), seat("you", 980, 20)],
       waitingForRebuy: false,
       paused: false,

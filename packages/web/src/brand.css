@@ -401,6 +401,10 @@ input:focus-visible {
   --fx-sweep: 0.6s;
   --fx-bump: 0.4s;
   --fx-gold: #f5c542;
+  /* The last 10 seconds of a turn (CLB-111): the TV turn bar, and the phone's edge glow. */
+  --fx-warn: #ffb35c;
+  --fx-nudge: 0.3s;
+  --fx-glow-pulse: 0.8s;
 }
 
 /* A two-faced card: the front (the card's face, real text) and the back, turned away. Its faces fill it. */
@@ -540,6 +544,16 @@ input:focus-visible {
   }
 }
 
+/* The acting seat's chips box nudges to 105% and back, once each second of a turn's last 10 seconds. */
+.fx-nudge {
+  animation: fx-nudge var(--fx-nudge) ease-out;
+}
+@keyframes fx-nudge {
+  50% {
+    scale: 1.05;
+  }
+}
+
 /* Reduced motion: no effect moves anything. Things appear in place at once, in their end state. */
 @media (prefers-reduced-motion: reduce) {
   :root {
@@ -550,6 +564,8 @@ input:focus-visible {
     --fx-pop: 0s;
     --fx-sweep: 0s;
     --fx-bump: 0s;
+    --fx-nudge: 0s;
+    --fx-glow-pulse: 0s;
   }
   /* Bets just disappear: no copy slides to the pot. */
   .fx-sweep {
