@@ -16,6 +16,7 @@ import {
   sliderPercent,
   sliderStops,
   turnControls,
+  phoneFxKeys,
 } from "./handState";
 
 function player(id: string, stack: number, bet = 0): TablePlayerView {
@@ -323,5 +324,12 @@ describe("footerFor (CLB-100 waiting screen)", () => {
   it("has no bet for a player who isn't seated in the view", () => {
     const v = view({ toAct: "you" });
     expect(footerFor({ ...v, playerId: "ghost" }).myBet).toBe(0);
+  });
+});
+
+describe("phone effect keys (CLB-109)", () => {
+  it("your hole cards are one thing that arrives (they flip together); none when you're not dealt in", () => {
+    expect(phoneFxKeys(view(), true)).toEqual({ hand: 1, fromView: true, stageComplete: false, keys: ["hole:cards"] });
+    expect(phoneFxKeys({ ...view(), hole: null }, true).keys).toEqual([]);
   });
 });

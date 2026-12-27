@@ -1,6 +1,7 @@
 // What the game view shows, as pure functions of the server's TableView (unit tested without a
 // browser). The page decides nothing about the game: it formats what the server says.
 import type { CardView, HandCategory, HandResultView, PotView, TablePlayerView, TableView } from "@clubhouse/server/protocol";
+import type { FxKeys } from "../lib/liveFx";
 
 /** "1:05" for 65 seconds; rounds up so a countdown reads 0:00 only when time is truly up. */
 export function formatClock(ms: number): string {
@@ -333,4 +334,24 @@ export function seatDisplay(player: TablePlayerView, view: SeatContext, display:
         ? { kind: "label", text: status }
         : { kind: "amount", amount: player.stack };
   return { cards, allInBanner: status === "All-in", chips, muted: seatFolded(player, view), out: status === "Out" };
+}
+
+/**
+ * What the table shows that can arrive with an effect (CLB-109), as keys for the live-effects tracker:
+ * each seat's two card backs in dealing order (seat by seat, starting left of the button), the board
+ * cards, and the hands shown at showdown. Only what the table view and result already say: no extra card data.
+ */
+export function tableFxKeys(view: TableView, result: HandResultView | null, fromView: boolean): FxKeys {
+  const keys: string[] = [];
+  const n = view.players.length;
+  const start = view.players.findIndex((p) => p.id === view.button) + 1;
+  for (let i = 0; i < n; i++) {
+    const player = view.players[(start + i) % n]!;
+    if (seatDisplay(player, view, null).cards.kind === "backs") keys.push(`deal:${player.id}:0`, `deal:${player.id}:1`);
+  }
+  view.board.forEach((_, i) => keys.push(`board:${i}`));
+  if (result && result.handNumber === view.handNumber && result.endedBy === "showdown") {
+    for (const hand of result.revealed) keys.push(`show:${hand.playerId}`);
+  }
+  return { hand: view.handNumber, fromView, stageComplete: view.stage === "complete", keys };
 }

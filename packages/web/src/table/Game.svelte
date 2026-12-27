@@ -5,6 +5,7 @@
   import FitText from "../lib/FitText.svelte";
   import type { HandResultView, TableView } from "@clubhouse/server/protocol";
   import type { ServerClock } from "../lib/clock";
+  import { initialFx, liveIndex, type FxState } from "../lib/liveFx";
   import { CONFIRM_MS, END_NIGHT, pauseLabel, sameTarget, seatOpens, seatStillThere, stillValid, tap, toggleSeat, type Armed, type OpenSeat } from "./hostControls";
   import {
     blindClock,
@@ -33,6 +34,7 @@
     result = null,
     roomCode,
     clock,
+    fx = initialFx,
     connected,
     hostError = null,
     onPause = () => {},
@@ -44,6 +46,8 @@
     result?: HandResultView | null;
     roomCode: string;
     clock: ServerClock;
+    /** Which cards arrived live and get their effect (CLB-109). */
+    fx?: FxState;
     connected: boolean;
     hostError?: string | null;
     onPause?: () => void;
@@ -141,6 +145,11 @@
   const px = (n: number) => `calc(${n} * var(--s))`;
   const names = $derived(new Map(view.players.map((p) => [p.id, p.nickname])));
 
+  /** The key's place in its batch if it arrived live (it gets its effect), or null: it just appears. */
+  const fxAt = (key: string) => liveIndex(fx, view.handNumber, key);
+  /** Where dealt cards fly in from: the dealer button's seat. */
+  const dealer = $derived(slots[Math.max(0, view.players.findIndex((p) => p.id === view.button))]);
+
   const display = $derived(result && result.handNumber === view.handNumber ? resultDisplay(result, names) : null);
 </script>
 
@@ -196,9 +205,11 @@
         </div>
       {/if}
       <ol class="board" data-testid="board" aria-label="Community cards">
-        {#each view.board as card}
-          <li class="card" class:red={cardIsRed(card)} data-testid="board-card">
-            <span class="card-rank">{cardRank(card)}</span><span class="card-suit">{SUIT_SYMBOLS[card.suit]}</span>
+        {#each view.board as card, i (`${view.handNumber}:${i}`)}
+          {@const at = fxAt(`board:${i}`)}
+          <li class="card fx-flip" class:red={cardIsRed(card)} class:fx-drop-flip={at !== null} style:--fx-i={at} data-testid="board-card">
+            <span class="fx-face card-front"><span class="card-rank">{cardRank(card)}</span><span class="card-suit">{SUIT_SYMBOLS[card.suit]}</span></span>
+            <span class="fx-face fx-back back-face" aria-hidden="true"><img src="/logo.png" alt="" /></span>
           </li>
         {/each}
         {#each { length: undealt } as _}
@@ -273,10 +284,14 @@
         data-cards={seat.cards.kind}
       >
         <span class="seat-cards">
+          <!-- A new hand gets new cards, so each hand's effects play from the start (CLB-109). -->
+          {#key view.handNumber}
           {#if seat.cards.kind === "faceUp"}
+            {@const at = fxAt(`show:${player.id}`)}
             {#each seat.cards.hole as card}
-              <span class="hole face" class:red={cardIsRed(card)} data-testid="seat-hole-card">
-                <span>{cardRank(card)}</span><span>{SUIT_SYMBOLS[card.suit]}</span>
+              <span class="hole fx-flip" class:red={cardIsRed(card)} class:fx-flip-in={at !== null} style:--fx-i={at} data-testid="seat-hole-card">
+                <span class="fx-face hole-front"><span>{cardRank(card)}</span><span>{SUIT_SYMBOLS[card.suit]}</span></span>
+                <span class="fx-face fx-back back-face" aria-hidden="true"><img src="/logo.png" alt="" /></span>
               </span>
             {/each}
             <span class="cards-banner hand-banner" data-testid="seat-hand-name">{seat.cards.handName}</span>
@@ -284,10 +299,19 @@
             <span class="hole empty" data-testid="seat-empty-card"></span>
             <span class="hole empty" data-testid="seat-empty-card"></span>
           {:else}
-            {#each [0, 1] as _}
-              <span class="hole back" data-testid="seat-card-back"><img src="/logo.png" alt="" /></span>
+            {#each [0, 1] as c}
+              {@const at = fxAt(`deal:${player.id}:${c}`)}
+              <span
+                class="hole back"
+                class:fx-deal={at !== null}
+                style:--fx-i={at}
+                style:--fx-from-x={px(dealer!.x - slot.x)}
+                style:--fx-from-y={px(dealer!.y - slot.y)}
+                style:--fx-tilt={c === 0 ? "-7deg" : "7deg"}
+                data-testid="seat-card-back"><img src="/logo.png" alt="" /></span>
             {/each}
           {/if}
+          {/key}
           {#if seat.allInBanner}<span class="cards-banner all-in-banner" data-testid="seat-all-in-banner">ALL IN</span>{/if}
           <span class="badges">
             {#each seatBadges(view, player.id) as badge}
@@ -475,17 +499,32 @@
   }
   .card {
     box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
+    position: relative;
     width: calc(132 * var(--s));
     height: calc(184 * var(--s));
-    background: var(--cream);
     color: #1b0b30;
     border-radius: calc(12 * var(--s));
     font-weight: 800;
     line-height: 1;
+  }
+  .card-front {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: var(--cream);
+  }
+  /* The back of a card that flips face up (board cards, showdown hands): the same look as a seat's card backs. */
+  .back-face {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #2a1247;
+    border: calc(2 * var(--s)) solid #7a3a9e;
+  }
+  .back-face img {
+    width: 62%;
+    opacity: 0.3;
   }
   .card-rank {
     font-size: calc(44 * var(--s));
@@ -630,7 +669,11 @@
   .hole.empty {
     border: calc(2 * var(--s)) dashed rgb(185 169 204 / 45%);
   }
-  .hole.face {
+  .hole.fx-flip-in {
+    /* Showdown: the seats' hands flip one after another. */
+    --fx-gap: var(--fx-fast);
+  }
+  .hole-front {
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -642,7 +685,7 @@
     font-size: calc(36 * var(--s));
     line-height: 1;
   }
-  .hole.face.red {
+  .hole.red .hole-front {
     color: #d6246e;
   }
   .cards-banner {
