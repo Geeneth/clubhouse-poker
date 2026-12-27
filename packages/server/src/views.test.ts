@@ -73,6 +73,7 @@ describe("tableView", () => {
         bet: h.players[seat]!.bet,
         status: "active",
         connected: true,
+        kicked: false,
       })),
       waitingForRebuy: false,
       paused: false,
@@ -118,6 +119,32 @@ describe("tableView", () => {
     const bobView = playerView(room(), joined[1]!.playerId, connected)!;
     expect(bobView.table.players.map((p) => p.connected)).toEqual([true, false, true]);
     expect(bobView.hole).toHaveLength(2);
+  });
+
+  test("marks a player kicked mid-hand as kicked until the hand is settled and their seat leaves (CLB-105)", () => {
+    const { store, code, joined, room, toAct } = setup();
+    const ids = joined.map((j) => j.playerId);
+    expect(tableView(room(), everyone(room()))!.players.map((p) => p.kicked)).toEqual([false, false, false]);
+    // Kick someone who is not the player to act: their seat stays, folded and disconnected, until the hand ends.
+    const bob = ids.find((id) => id !== toAct())!;
+    store.kickPlayer(code, bob);
+    const kickedView = (connected = everyone(room())) => tableView(room(), connected)!.players.find((p) => p.id === bob);
+    expect(kickedView()).toMatchObject({ status: "folded", connected: false, kicked: true });
+    expect(tableView(room(), everyone(room()))!.players.filter((p) => p.id !== bob).map((p) => p.kicked)).toEqual([false, false]);
+    // Every player's view carries the same public flag.
+    const other = ids.find((id) => id !== bob)!;
+    expect(playerView(room(), other, everyone(room()))!.table.players.find((p) => p.id === bob)!.kicked).toBe(true);
+    // Kicking them again is still refused by the server (the safety net).
+    expect(() => store.kickPlayer(code, bob)).toThrow(expect.objectContaining({ reason: "PLAYER_NOT_FOUND" }));
+    // Still marked once the hand is over but not yet settled.
+    store.act(code, toAct(), { type: "fold" });
+    expect(room().hand!.result).not.toBeNull();
+    expect(kickedView()).toMatchObject({ kicked: true });
+    // The next hand: their seat has left the table, and nobody is marked as kicked.
+    store.nextHand(code);
+    const next = tableView(room(), everyone(room()))!;
+    expect(next.players.map((p) => p.id)).not.toContain(bob);
+    expect(next.players.map((p) => p.kicked)).toEqual([false, false]);
   });
 
   test("never contains a hole card, a deck card or a token", () => {

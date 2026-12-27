@@ -211,6 +211,11 @@ export interface Room {
    * the hand they were kicked in is over). Chips on the table = starting stacks + rebuys − this (invariant 2).
    */
   readonly kickedChips: number;
+  /**
+   * Ids of players kicked during the current hand who are still seated at `table` (CLB-105). They leave
+   * when the hand is settled; until then the table view marks them as kicked.
+   */
+  readonly pendingKicks: readonly string[];
 }
 
 /** The time left on the clocks at the moment the game was paused (CLB-76). */
@@ -459,6 +464,7 @@ export class RoomStore {
       pausedClocks: room.pausedAt === null ? null : this.clocksLeft(room, room.pausedAt),
       kicked: room.kicked.map((k) => ({ ...k })),
       kickedChips: room.kickedChips,
+      pendingKicks: [...room.pendingKicks],
     };
   }
 

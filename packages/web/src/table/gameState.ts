@@ -61,6 +61,8 @@ export function seatBadges(view: TableView, playerId: string): SeatBadge[] {
 }
 
 export function statusText(player: TablePlayerView, view?: Pick<TableView, "stage">): string | null {
+  // Kicked mid-hand (CLB-105): the seat stays until the hand is settled, and says so the whole time.
+  if (player.kicked) return "Kicked";
   const over = view?.stage === "complete";
   // A player who lost their last chips stays "allIn" in the server's view until the next hand; once the
   // hand is over with nothing left behind, they are out.
@@ -78,8 +80,9 @@ export function statusText(player: TablePlayerView, view?: Pick<TableView, "stag
   }
 }
 
-/** Whether a seat is dimmed as folded: only while the hand is still being played. */
+/** Whether a seat is dimmed as folded: only while the hand is still being played. A kicked seat stays dimmed until it leaves. */
 export function seatFolded(player: TablePlayerView, view: Pick<TableView, "stage">): boolean {
+  if (player.kicked) return true;
   return player.status === "folded" && view.stage !== "complete";
 }
 
@@ -271,8 +274,9 @@ export function seatPanelRect(s: SeatSlot): Rect & { readonly placement: "below"
   return { x, y, width, height, placement: fitsBelow ? "below" : "above" };
 }
 
-/** The seat button's accessible name: "Options for Ada". */
-export const seatOptionsLabel = (nickname: string): string => `Options for ${nickname}`;
+/** The seat button's accessible name: "Options for Ada", or "Ada, kicked" for a kicked seat, which has no options. */
+export const seatOptionsLabel = (nickname: string, kicked = false): string =>
+  kicked ? `${nickname}, kicked` : `Options for ${nickname}`;
 
 /** Whether two boxes overlap (touching edges don't count). */
 export const overlaps = (a: Rect, b: Rect): boolean =>
@@ -297,9 +301,9 @@ export interface SeatDisplay {
   readonly cards: SeatCards;
   /** The pink "ALL IN" banner across the cards. */
   readonly allInBanner: boolean;
-  /** The chips box: the stack, or a word ("All in", "Out") instead of it. */
-  readonly chips: { readonly kind: "amount"; readonly amount: number } | { readonly kind: "label"; readonly text: "All in" | "Out" };
-  /** Name and chips muted (folded while the hand is played). */
+  /** The chips box: the stack, or a word ("All in", "Out", "Kicked") instead of it. */
+  readonly chips: { readonly kind: "amount"; readonly amount: number } | { readonly kind: "label"; readonly text: "All in" | "Out" | "Kicked" };
+  /** Name and chips muted (folded while the hand is played, or kicked). */
   readonly muted: boolean;
   /** The whole seat faded (busted). */
   readonly out: boolean;
@@ -314,10 +318,14 @@ export function seatDisplay(player: TablePlayerView, view: Pick<TableView, "stag
   const shown = display?.endedBy === "showdown" ? display.hands.find((h) => h.playerId === player.id) : undefined;
   const cards: SeatCards = shown
     ? { kind: "faceUp", hole: shown.hole, handName: shown.category.toUpperCase() }
-    : player.status === "folded" || status === "Out"
+    : player.status === "folded" || status === "Out" || status === "Kicked"
       ? { kind: "empty" }
       : { kind: "backs" };
   const chips: SeatDisplay["chips"] =
-    status === "All-in" ? { kind: "label", text: "All in" } : status === "Out" ? { kind: "label", text: "Out" } : { kind: "amount", amount: player.stack };
+    status === "All-in"
+      ? { kind: "label", text: "All in" }
+      : status === "Out" || status === "Kicked"
+        ? { kind: "label", text: status }
+        : { kind: "amount", amount: player.stack };
   return { cards, allInBanner: status === "All-in", chips, muted: seatFolded(player, view), out: status === "Out" };
 }

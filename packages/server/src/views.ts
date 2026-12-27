@@ -44,6 +44,7 @@ function tablePlayer(
     bet: inHand ? inHand.bet : 0,
     status: inHand ? inHand.status : "out",
     connected: connected.has(id),
+    kicked: room.pendingKicks.includes(id),
   };
 }
 

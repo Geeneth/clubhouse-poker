@@ -3,7 +3,7 @@ import type { GameOverMessage, HandResultView, PlayerView, TablePlayerView } fro
 import { applyResult, applyView, clearResult, emptyHand, handMode, ordinal, rebuyMessage, resultSummary, standingsFor } from "./handState";
 
 function seat(id: string, stack: number, bet = 0, status: TablePlayerView["status"] = "active"): TablePlayerView {
-  return { id, nickname: id === "me" ? "Me" : id, seat: 0, stack, bet, status, connected: true };
+  return { id, nickname: id === "me" ? "Me" : id, seat: 0, stack, bet, status, connected: true, kicked: false };
 }
 
 function view(

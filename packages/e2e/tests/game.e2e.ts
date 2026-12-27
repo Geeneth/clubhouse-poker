@@ -738,6 +738,67 @@ test("the host clicks a seat for a Kick panel: keyboard, Cancel, Escape, clickin
   await context.close();
 });
 
+test("a seat kicked mid-hand shows Kicked, dimmed, and opens no Kick panel until it leaves (CLB-105)", async ({ browser }) => {
+  // The playtest repro: kick Bob mid-hand, click his seat again. It used to open "Kick Bob", and kicking
+  // again showed the host error "That player isn't in this room." next to a seat still at the table.
+  const { page, context, phones } = await setUp(browser, ["Ada", "Bob", "Cy"], { stack: 1000 });
+  const observer = phones[0]!;
+  await observer.waitFor(() => observer.playerView !== null, "hand 1");
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => (dialogs.push(d.message()), void d.dismiss()));
+  // Kick a player who is not the one to act, so the hand goes on with their seat still at the table.
+  const toAct = observer.playerView!.view.table.toAct;
+  const target = phones.slice(1).find((p) => p.playerId !== toAct)!;
+  const name = target === phones[1] ? "Bob" : "Cy";
+  const seat = seatOf(page, target.playerId);
+  await page.getByRole("button", { name: `Options for ${name}` }).click();
+  await expect(page.getByTestId("kick")).toHaveText(`Kick ${name}`);
+  await page.getByTestId("kick").click();
+  await target.waitFor(() => target.closeCode !== null, "the kicked phone to be closed");
+  expect(target.closeCode).toBe(4003);
+
+  // The seat stays until the hand ends, marked as kicked: "Kicked" in the chips box, dimmed like a folded seat.
+  await expect(page.getByTestId("seat")).toHaveCount(3);
+  await expect(seat).toHaveAttribute("data-kicked", "true");
+  await expect(seat.getByTestId("seat-chips-label")).toHaveText("Kicked");
+  await expect(seat).toHaveAttribute("data-cards", "empty");
+  expect((await seatStyle(page, target.playerId, '[data-testid="seat-name"]', ["color"])).color).toBe("rgb(185, 169, 204)");
+  expect((await seatStyle(page, target.playerId, '[data-testid="seat-chips-label"]', ["color"])).color).toBe("rgb(185, 169, 204)");
+  await expect(seat).toHaveAttribute("aria-label", `${name}, kicked`);
+  await expect(seat).toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByRole("button", { name: `Options for ${name}` })).toHaveCount(0);
+
+  await page.screenshot({ path: `${screenshots}/game-28-kicked-seat-1920x1080.png` });
+
+  // Clicking it (and pressing Enter on it) opens no panel, so there is no Kick to press and no host error.
+  // (Playwright won't click an aria-disabled button unless forced; the forced click is still a real mouse click.)
+  await seat.click({ force: true });
+  await expect(page.getByTestId("seat-panel")).toHaveCount(0);
+  await expect(page.getByTestId("kick")).toHaveCount(0);
+  await seat.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("seat-panel")).toHaveCount(0);
+  await expect(page.getByTestId("host-error")).toHaveCount(0);
+  await expect(page.getByText("That player isn't in this room.")).toHaveCount(0);
+
+  // Other seats still open their panel.
+  await page.getByRole("button", { name: "Options for Ada" }).click();
+  await expect(page.getByTestId("kick")).toHaveText("Kick Ada");
+  await page.getByTestId("seat-panel-cancel").click();
+  await expect(page.getByTestId("seat-panel")).toHaveCount(0);
+
+  // Once the hand is over and the next one is dealt, the kicked seat has left the table.
+  const left = phones.filter((p) => p !== target);
+  await drive(left, (_p, legal) => (find(legal, "check") ? { type: "check" } : { type: "fold" }), () => observer.playerView!.view.table.handNumber >= 2, observer);
+  await observer.waitFor(() => observer.playerView!.view.table.handNumber >= 2, "hand 2");
+  await expect(page.getByTestId("seat")).toHaveCount(2);
+  await expect(seat).toHaveCount(0);
+  await expect(page.locator('[data-testid="seat"][data-kicked="true"]')).toHaveCount(0);
+  await expect(page.getByTestId("host-error")).toHaveCount(0);
+  expect(dialogs).toEqual([]);
+  await context.close();
+});
+
 test("8 players: every seat's panel stays on screen (bottom, sides and top) at both sizes", async ({ browser }) => {
   const { page, context, phones } = await setUp(browser, NAMES, { stack: 1000 });
   await phones[0]!.waitFor(() => phones[0]!.playerView !== null, "hand 1");

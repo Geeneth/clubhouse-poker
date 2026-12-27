@@ -18,7 +18,7 @@ import {
 } from "./handState";
 
 function player(id: string, stack: number, bet = 0): TablePlayerView {
-  return { id, nickname: id, seat: 0, stack, bet, status: "active", connected: true };
+  return { id, nickname: id, seat: 0, stack, bet, status: "active", connected: true, kicked: false };
 }
 
 function view(over: { legal?: LegalActionView[]; toAct?: string | null; turnId?: number | null; paused?: boolean; currentBet?: number; pot?: number } = {}): PlayerView {
