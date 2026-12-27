@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { cardId, seededRandomInt, type Card } from "@clubhouse/engine";
+import { cardId, evaluateHoleAndBoard, seededRandomInt, type Card } from "@clubhouse/engine";
 import { RoomStore, type Room } from "./rooms";
 import { handResultView, playerView, tableView } from "./views";
 
@@ -306,6 +306,12 @@ describe("handResultView", () => {
     for (const r of result.revealed) {
       expect(r.hole.map((c) => cardId(c as Card))).toEqual(holeOf(room(), r.playerId));
       expect(r.cards).toHaveLength(5);
+      // The engine's ranks that name the hand (CLB-112), and every one of them is a rank in the five.
+      const hole = live.hand.players.find((p) => p.id === r.playerId)!.hole;
+      const value = evaluateHoleAndBoard(hole, live.hand.board);
+      expect(r.ranks).toEqual(value.tiebreak);
+      expect(r.category).toBe(value.category);
+      expect(r.ranks.length).toBeGreaterThan(0);
     }
     const paid = result.winners.reduce((s, w) => s + w.amount, 0);
     expect(paid).toBe(20);

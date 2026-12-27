@@ -192,6 +192,134 @@ export function resultDisplay(result: HandResultView, names: ReadonlyMap<string,
   return { handNumber: result.handNumber, endedBy: result.endedBy, headline, pots, hands, returned };
 }
 
+// ---- The winner moment (CLB-112). Everything here comes from the server's hand result: which cards
+// made the hand (`revealed[].cards`), what the hand is (`category`, `ranks`) and who won what.
+
+const RANK_WORDS: Record<number, readonly [string, string]> = {
+  2: ["two", "twos"],
+  3: ["three", "threes"],
+  4: ["four", "fours"],
+  5: ["five", "fives"],
+  6: ["six", "sixes"],
+  7: ["seven", "sevens"],
+  8: ["eight", "eights"],
+  9: ["nine", "nines"],
+  10: ["ten", "tens"],
+  11: ["jack", "jacks"],
+  12: ["queen", "queens"],
+  13: ["king", "kings"],
+  14: ["ace", "aces"],
+};
+const one = (rank: number | undefined): string => (rank === undefined ? "" : (RANK_WORDS[rank]?.[0] ?? String(rank)));
+const many = (rank: number | undefined): string => (rank === undefined ? "" : (RANK_WORDS[rank]?.[1] ?? `${rank}s`));
+
+/**
+ * The hand's name in words, like "Two pair, aces and sixes", from the server's category and ranks (the
+ * engine's ranks that name the hand, most important first). Only wording: nothing is worked out here.
+ */
+export function handName(category: HandCategory, ranks: readonly number[]): string {
+  const [a, b] = ranks;
+  if (a === undefined) return categoryName(category);
+  switch (category) {
+    case "high-card":
+      return `High card, ${one(a)}`;
+    case "pair":
+      return `Pair of ${many(a)}`;
+    case "two-pair":
+      return `Two pair, ${many(a)} and ${many(b)}`;
+    case "three-of-a-kind":
+      return `Three of a kind, ${many(a)}`;
+    case "straight":
+      return `Straight, ${one(a)} high`;
+    case "flush":
+      return `Flush, ${one(a)} high`;
+    case "full-house":
+      return `Full house, ${many(a)} over ${many(b)}`;
+    case "four-of-a-kind":
+      return `Four of a kind, ${many(a)}`;
+    case "straight-flush":
+      return a === 14 ? "Royal flush" : `Straight flush, ${one(a)} high`;
+  }
+}
+
+/** One card's identity, for matching the server's best-five cards against the board and the shown hands. */
+export const cardKey = (card: CardView): string => `${card.rank}:${card.suit}`;
+
+export interface WinLine {
+  readonly playerId: string;
+  readonly name: string;
+  readonly amount: number;
+  /** The winning hand's name, or null when everyone else folded. */
+  readonly hand: string | null;
+  /** "Dia wins 1,800 · Two pair, aces and sixes", or "Dia wins 1,800" for a win by folds. */
+  readonly text: string;
+}
+
+export interface WinMoment {
+  /** One banner line per winner, in seat order (the server's order). */
+  readonly lines: readonly WinLine[];
+  /**
+   * The cards that lift: every winner's best five, as cardKey()s. Null when no cards lift (a win by
+   * folds): then nothing dims either.
+   */
+  readonly lifted: ReadonlySet<string> | null;
+}
+
+/** What the TV shows for a won hand: the gold banner's lines and which cards lift (the rest dim). */
+export function winMoment(result: HandResultView, names: ReadonlyMap<string, string>): WinMoment {
+  const showdown = result.endedBy === "showdown";
+  const revealed = new Map(result.revealed.map((r) => [r.playerId, r]));
+  const lines = result.winners.map((w) => {
+    const name = names.get(w.playerId) ?? "Someone";
+    const shown = showdown ? revealed.get(w.playerId) : undefined;
+    const hand = shown ? handName(shown.category, shown.ranks) : null;
+    return { playerId: w.playerId, name, amount: w.amount, hand, text: `${name} wins ${formatChips(w.amount)}${hand ? ` · ${hand}` : ""}` };
+  });
+  if (!showdown) return { lines, lifted: null };
+  const lifted = new Set<string>();
+  for (const w of result.winners) for (const card of revealed.get(w.playerId)?.cards ?? []) lifted.add(cardKey(card));
+  return { lines, lifted: lifted.size > 0 ? lifted : null };
+}
+
+/** How a card looks in the winner moment: lifted (one of the winning five), dimmed, or as usual. */
+export function winCardState(moment: WinMoment | null, card: CardView): "lift" | "dim" | null {
+  if (moment?.lifted == null) return null;
+  return moment.lifted.has(cardKey(card)) ? "lift" : "dim";
+}
+
+/** The winner moment's step lengths, in ms (from brand.css, so they're all 0 under reduced motion). */
+export interface WinTimings {
+  /** When the moment starts: once the showdown hands have flipped and the last bets have slid in. */
+  readonly start: number;
+  readonly lift: number;
+  readonly banner: number;
+  readonly fly: number;
+  readonly ring: number;
+}
+
+/** When each step of the winner moment starts, in ms after the result arrived, and when it is all over. */
+export function winTimeline(t: WinTimings): { readonly lift: number; readonly banner: number; readonly fly: number; readonly ring: number; readonly end: number } {
+  const lift = t.start;
+  const banner = lift + t.lift;
+  const fly = banner + t.banner;
+  const ring = fly + t.fly;
+  return { lift, banner, fly, ring, end: ring + t.ring };
+}
+
+/**
+ * When the moment can start, in ms: after the showdown hands that flip live have all flipped (they flip
+ * one after another, `gap` apart, each taking `flip`), and after the last bets have slid in (`sweep`).
+ */
+export function winStart(liveFlips: number, flip: number, gap: number, sweep: number): number {
+  const flips = liveFlips > 0 ? (liveFlips - 1) * gap + flip : 0;
+  return Math.max(flips, sweep);
+}
+
+/** What a winner's chips box shows while the pot is still flying to it: their stack before this hand's winnings. */
+export function heldStack(stack: number, won: number): number {
+  return Math.max(0, stack - won);
+}
+
 // ---- Table layout (CLB-104). Everything is in design px on a 1920x1080 screen; the page multiplies by
 // one scale factor, so the layout is the same shape (and never overlaps) at 1440x900 too.
 
@@ -224,6 +352,14 @@ export const MIDDLE: Rect = { x: OVAL.cx - BOARD_WIDTH / 2, y: 368, width: BOARD
 
 /** Where bet pills slide to at the end of a betting round (CLB-110): the POT number, under the board. */
 export const POT_POINT = { x: OVAL.cx, y: MIDDLE.y + BOARD_CARD.height + 8 + 28 } as const;
+
+/** Where a seat's chips box centre is, from the seat's centre: under the cards (140), name row (32) and two 8px gaps. */
+const CHIPS_CENTRE_Y = -SEAT.height / 2 + 140 + 8 + 32 + 8 + 52 / 2;
+
+/** How far the winner's gold pot pill flies (CLB-112), in design px: from POT_POINT to the seat's chips box. */
+export function potFlyOffset(s: Pick<SeatSlot, "x" | "y">): { readonly x: number; readonly y: number } {
+  return { x: s.x - POT_POINT.x, y: s.y + CHIPS_CENTRE_Y - POT_POINT.y };
+}
 
 /** A typical bet pill's width ("1,000" with the chip icon), for aiming a sliding pill's centre at the pot. */
 const TYPICAL_PILL_WIDTH = 110;
@@ -387,6 +523,9 @@ export const betFxKey = (view: Pick<TableView, "street">, playerId: string, amou
  * cards, and the hands shown at showdown. Only what the table view and result already say: no extra card data.
  * Also each bet pill (CLB-110) as "bet:STREET:ID:AMOUNT", so a new bet or a raise that grows a pill pops it.
  */
+/** The live-effects key of the winner moment (CLB-112). */
+export const WIN_FX_KEY = "win";
+
 export function tableFxKeys(view: TableView, result: HandResultView | null, fromView: boolean): FxKeys {
   const keys: string[] = [];
   const n = view.players.length;
@@ -400,5 +539,7 @@ export function tableFxKeys(view: TableView, result: HandResultView | null, from
     for (const hand of result.revealed) keys.push(`show:${hand.playerId}`);
   }
   for (const player of view.players) if (player.bet > 0) keys.push(betFxKey(view, player.id, player.bet));
+  // The winner moment (CLB-112): it plays only for a result seen live, never for a reload's snapshot.
+  if (result && result.handNumber === view.handNumber) keys.push(WIN_FX_KEY);
   return { hand: view.handNumber, fromView, stageComplete: view.stage === "complete", keys };
 }

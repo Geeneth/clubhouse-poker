@@ -142,6 +142,7 @@ export function handResultView(live: LiveHand): HandResultView | null {
       hole: x.hole.map(cardView),
       category: x.value.category,
       cards: x.value.cards.map(cardView),
+      ranks: [...x.value.tiebreak],
     }));
   return {
     handNumber: live.number,

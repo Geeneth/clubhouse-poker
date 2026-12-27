@@ -330,7 +330,8 @@ test("3 players: a showdown result stays on the table until the next hand, and t
   // The shown hands are face up on their seats, with the hand name (CLB-102); the result under the board says who won.
   await expect(page.locator('[data-testid="seat"][data-cards="faceUp"]')).toHaveCount(2);
   expect(await page.getByTestId("seat-hand-name").first().textContent()).toMatch(/^[A-Z]+( [A-Z]+)*$/);
-  expect(await page.getByTestId("result-pot").count()).toBeGreaterThan(0);
+  // The gold banner (CLB-112) says who won what; each pot's winners are listed too when there are side pots.
+  expect(await page.getByTestId("win-line").count()).toBeGreaterThan(0);
   await expect(page.getByTestId("pot-total")).toHaveCount(0);
   // Nobody still shows All-in or Folded once the hand is over.
   expect((await statusTexts(page)).filter((t) => /all-in|folded/i.test(t))).toEqual([]);
@@ -358,7 +359,8 @@ test("3 players: a win by folds names the winner and shows no cards", async ({ b
   const result = page.getByTestId("hand-result");
   await expect(result).toBeVisible();
   await expect(result).toHaveAttribute("data-ended-by", "fold");
-  await expect(page.getByTestId("result-headline")).toContainText("everyone else folded");
+  // The gold banner (CLB-112) names the winner and what they won, with no hand name.
+  await expect(page.getByTestId("win-line")).toHaveText(/^\S+ wins [\d,]+$/);
   await expect(page.locator('[data-testid="seat"][data-cards="faceUp"]')).toHaveCount(0);
   await expect(page.getByTestId("seat-hole-card")).toHaveCount(0);
   expect((await statusTexts(page)).filter((t) => /all-in|folded/i.test(t))).toEqual([]);
@@ -467,7 +469,7 @@ async function expectResultClear(page: Page) {
 /** The seed for the 8-player long-names deal: hand 1 is an 8-hand showdown with one winner and lots of wide "10" cards. */
 const EIGHT_HAND_SEED = 212;
 
-test("8 players with 20-character names: seat names cut off with …, the result headline shrinks then cuts off, nothing overlaps at an 8-hand showdown", async ({ browser }) => {
+test("8 players with 20-character names: seat names cut off with …, the winner banner shrinks then cuts off, nothing overlaps at an 8-hand showdown", async ({ browser }) => {
   // A fixed deal (the server's seeded shuffle), so hand 1 is always the same 8-hand showdown with one winner.
   const server = await startSeededServer(EIGHT_HAND_SEED);
   const { page, context, phones } = await setUp(browser, LONG_NAMES, { stack: 1000, server });
@@ -492,11 +494,13 @@ test("8 players with 20-character names: seat names cut off with …, the result
   await drive(phones, allIn, () => view().handNumber === 1 && view().stage === "complete", observer);
   await expect(page.getByTestId("hand-result")).toBeVisible();
   await expect(page.locator('[data-testid="seat"][data-cards="faceUp"]')).toHaveCount(8);
-  await expect(page.getByTestId("result-pot")).toHaveCount(1);
+  // One pot and one winner: the gold banner (CLB-112) says it all, so no separate pot line.
+  await expect(page.getByTestId("win-line")).toHaveCount(1);
+  await expect(page.getByTestId("result-pot")).toHaveCount(0);
   for (const size of [{ width: 1920, height: 1080 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(size);
     await expectSeatNamesCut(page);
-    await expectNamesFit(page, "result-headline", '[data-testid="hand-result"]');
+    await expectNamesFit(page, "win-line-text", '[data-testid="hand-result"]');
     await expectNoOverlap(page, 8);
     await expectResultClear(page);
     await page.screenshot({ path: `${screenshots}/game-${size.width === 1920 ? 14 : 15}-long-names-result-${size.width}x${size.height}.png` });

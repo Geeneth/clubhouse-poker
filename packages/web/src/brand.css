@@ -405,6 +405,13 @@ input:focus-visible {
   --fx-warn: #ffb35c;
   --fx-nudge: 0.3s;
   --fx-glow-pulse: 0.8s;
+  /* The winner moment (CLB-112), in order: the winning five lift (the rest dim), the gold banner pops
+     in, the pot flies to each winner, and their chips box flashes a gold ring. The page works out when
+     each step starts (--fx-win-*-at) from these lengths. */
+  --fx-win-lift: 0.3s;
+  --fx-win-banner: 0.4s;
+  --fx-win-fly: 0.7s;
+  --fx-win-ring: 0.5s;
 }
 
 /* A two-faced card: the front (the card's face, real text) and the back, turned away. Its faces fill it. */
@@ -554,6 +561,129 @@ input:focus-visible {
   }
 }
 
+/* The winner moment (CLB-112). The end states are plain styles, so a reload or reduced motion shows
+   them at once; .win-fx adds the animations (with backwards fill) only for a result seen live.
+   The lift uses the translate property and the dim fades the card's faces, not the card, so neither
+   fights a card that is still flipping (transform) nor flattens it mid-flip (opacity). */
+.win-lift {
+  translate: 0 calc(-14 * var(--s, 1px));
+  box-shadow:
+    0 0 0 calc(3 * var(--s, 1px)) var(--fx-gold),
+    0 calc(10 * var(--s, 1px)) calc(28 * var(--s, 1px)) rgb(245 197 66 / 45%);
+}
+.win-dim > .fx-face {
+  opacity: 0.35;
+}
+.win-fx.win-lift {
+  animation: fx-win-lift var(--fx-win-lift) var(--fx-ease) backwards;
+  animation-delay: var(--fx-win-lift-at, 0s);
+}
+.win-fx.win-dim > .fx-face {
+  animation: fx-win-dim var(--fx-win-lift) ease-out backwards;
+  animation-delay: var(--fx-win-lift-at, 0s);
+}
+/* A card that is still arriving keeps its own effect and gets the winner's one too. */
+.fx-drop-flip.win-fx.win-lift {
+  animation:
+    fx-drop-flip calc(var(--fx-card) * 2) var(--fx-ease) backwards,
+    fx-win-lift var(--fx-win-lift) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-flop-gap)), var(--fx-win-lift-at, 0s);
+}
+.fx-drop-flip.win-fx.win-dim {
+  animation: fx-drop-flip calc(var(--fx-card) * 2) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-flop-gap));
+}
+.fx-drop-flip.win-fx.win-dim > .fx-face {
+  animation:
+    fx-appear var(--fx-card) linear backwards,
+    fx-win-dim var(--fx-win-lift) ease-out backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-flop-gap)), var(--fx-win-lift-at, 0s);
+}
+.fx-flip-in.win-fx.win-lift {
+  animation:
+    fx-flip var(--fx-card) var(--fx-ease) backwards,
+    fx-win-lift var(--fx-win-lift) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-gap, var(--fx-card))), var(--fx-win-lift-at, 0s);
+}
+.fx-flip-in.win-fx.win-dim {
+  animation: fx-flip var(--fx-card) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-gap, var(--fx-card)));
+}
+@keyframes fx-win-lift {
+  from {
+    translate: 0 0;
+    box-shadow:
+      0 0 0 0 transparent,
+      0 0 0 0 transparent;
+  }
+}
+@keyframes fx-win-dim {
+  from {
+    opacity: 1;
+  }
+}
+
+/* The gold banner pops in: 60% to 106% to 100%. */
+.win-banner.win-fx {
+  animation: fx-win-banner var(--fx-win-banner) ease-out backwards;
+  animation-delay: var(--fx-win-banner-at, 0s);
+}
+@keyframes fx-win-banner {
+  0% {
+    scale: 0.6;
+    opacity: 0;
+  }
+  70% {
+    scale: 1.06;
+    opacity: 1;
+  }
+  100% {
+    scale: 1;
+  }
+}
+
+/* A gold pot pill flying from the pot (--fx-to-x, --fx-to-y away) to a winner's chips box. It waits
+   unseen at the pot, then flies; the page removes it once it lands. */
+.fx-fly {
+  pointer-events: none;
+  animation: fx-fly var(--fx-win-fly) ease-in-out both;
+  animation-delay: var(--fx-win-fly-at, 0s);
+}
+@keyframes fx-fly {
+  0% {
+    translate: 0 0;
+    scale: 0.6;
+    opacity: 0;
+  }
+  15% {
+    translate: 0 0;
+    scale: 1;
+    opacity: 1;
+  }
+  100% {
+    translate: var(--fx-to-x, 0) var(--fx-to-y, 0);
+    scale: 1;
+    opacity: 1;
+  }
+}
+
+/* The winner's chips box flashes a gold ring as the pot lands, then is itself again. */
+.fx-ring {
+  animation: fx-ring var(--fx-win-ring) ease-out backwards;
+  animation-delay: var(--fx-win-ring-at, 0s);
+}
+@keyframes fx-ring {
+  0% {
+    box-shadow: 0 0 0 0 var(--fx-gold);
+  }
+  35% {
+    box-shadow: 0 0 0 calc(6 * var(--s, 1px)) var(--fx-gold), 0 0 calc(24 * var(--s, 1px)) var(--fx-gold);
+  }
+  100% {
+    box-shadow: 0 0 0 calc(10 * var(--s, 1px)) transparent;
+  }
+}
+
 /* Reduced motion: no effect moves anything. Things appear in place at once, in their end state. */
 @media (prefers-reduced-motion: reduce) {
   :root {
@@ -566,9 +696,14 @@ input:focus-visible {
     --fx-bump: 0s;
     --fx-nudge: 0s;
     --fx-glow-pulse: 0s;
+    --fx-win-lift: 0s;
+    --fx-win-banner: 0s;
+    --fx-win-fly: 0s;
+    --fx-win-ring: 0s;
   }
-  /* Bets just disappear: no copy slides to the pot. */
-  .fx-sweep {
+  /* Bets just disappear: no copy slides to the pot. The pot doesn't fly to the winner either. */
+  .fx-sweep,
+  .fx-fly {
     display: none !important;
   }
   *,
