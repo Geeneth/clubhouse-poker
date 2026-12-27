@@ -197,6 +197,23 @@ const BOARD_WIDTH = 5 * BOARD_CARD.width + 4 * BOARD_CARD.gap;
  */
 export const MIDDLE: Rect = { x: OVAL.cx - BOARD_WIDTH / 2, y: 368, width: BOARD_WIDTH, height: 280 };
 
+/** Where bet pills slide to at the end of a betting round (CLB-110): the POT number, under the board. */
+export const POT_POINT = { x: OVAL.cx, y: MIDDLE.y + BOARD_CARD.height + 8 + 28 } as const;
+
+/** A typical bet pill's width ("1,000" with the chip icon), for aiming a sliding pill's centre at the pot. */
+const TYPICAL_PILL_WIDTH = 110;
+
+/**
+ * How far a bet pill moves to land on the pot, in design px: from its centre (worked out from its
+ * anchor and which way it grows) to POT_POINT.
+ */
+export function sweepOffset(bet: SeatSlot["bet"]): { readonly x: number; readonly y: number } {
+  const half = BET_PILL.height / 2, halfW = TYPICAL_PILL_WIDTH / 2;
+  const cx = bet.anchor === "left" ? bet.x + halfW : bet.anchor === "right" ? bet.x - halfW : bet.x;
+  const cy = bet.anchor === "top" ? bet.y + half : bet.anchor === "bottom" ? bet.y - half : bet.y;
+  return { x: POT_POINT.x - cx, y: POT_POINT.y - cy };
+}
+
 export type SeatSide = "top" | "bottom" | "left" | "right";
 
 export interface SeatSlot {
@@ -336,10 +353,14 @@ export function seatDisplay(player: TablePlayerView, view: SeatContext, display:
   return { cards, allInBanner: status === "All-in", chips, muted: seatFolded(player, view), out: status === "Out" };
 }
 
+/** The live-effects key of a seat's bet pill (CLB-110): a new amount on this street is a new pill to pop. */
+export const betFxKey = (view: Pick<TableView, "street">, playerId: string, amount: number): string => `bet:${view.street}:${playerId}:${amount}`;
+
 /**
  * What the table shows that can arrive with an effect (CLB-109), as keys for the live-effects tracker:
  * each seat's two card backs in dealing order (seat by seat, starting left of the button), the board
  * cards, and the hands shown at showdown. Only what the table view and result already say: no extra card data.
+ * Also each bet pill (CLB-110) as "bet:STREET:ID:AMOUNT", so a new bet or a raise that grows a pill pops it.
  */
 export function tableFxKeys(view: TableView, result: HandResultView | null, fromView: boolean): FxKeys {
   const keys: string[] = [];
@@ -353,5 +374,6 @@ export function tableFxKeys(view: TableView, result: HandResultView | null, from
   if (result && result.handNumber === view.handNumber && result.endedBy === "showdown") {
     for (const hand of result.revealed) keys.push(`show:${hand.playerId}`);
   }
+  for (const player of view.players) if (player.bet > 0) keys.push(betFxKey(view, player.id, player.bet));
   return { hand: view.handNumber, fromView, stageComplete: view.stage === "complete", keys };
 }

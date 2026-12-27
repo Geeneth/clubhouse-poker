@@ -6,8 +6,10 @@
   import type { HandResultView, TableView } from "@clubhouse/server/protocol";
   import type { ServerClock } from "../lib/clock";
   import { initialFx, liveIndex, type FxState } from "../lib/liveFx";
+  import type { Sweep } from "./betFx";
   import { CONFIRM_MS, END_NIGHT, pauseLabel, sameTarget, seatOpens, seatStillThere, stillValid, tap, toggleSeat, type Armed, type OpenSeat } from "./hostControls";
   import {
+    betFxKey,
     blindClock,
     cardIsRed,
     cardRank,
@@ -25,6 +27,7 @@
     seatPanelRect,
     sidePotLine,
     statusText,
+    sweepOffset,
     totalPot,
     turnMsLeft,
   } from "./gameState";
@@ -35,6 +38,7 @@
     roomCode,
     clock,
     fx = initialFx,
+    sweep = null,
     connected,
     hostError = null,
     onPause = () => {},
@@ -48,6 +52,8 @@
     clock: ServerClock;
     /** Which cards arrived live and get their effect (CLB-109). */
     fx?: FxState;
+    /** The bets sliding to the pot at the end of the last betting round seen live (CLB-110). */
+    sweep?: Sweep | null;
     connected: boolean;
     hostError?: string | null;
     onPause?: () => void;
@@ -135,9 +141,44 @@
   };
   const turnLeft = $derived(turnMsLeft(view, timeLeft));
   const blinds = $derived(blindClock(view, timeLeft));
-  const pots = $derived(potLabels(view.pots));
-  const sideLine = $derived(sidePotLine(view.pots));
-  const total = $derived(totalPot(view));
+  // Bets sliding to the pot (CLB-110). While the pills slide, the pot shows what it showed before the
+  // round ended; the moment they land it shows the view's own amounts and bumps. Under reduced motion
+  // there's no slide: the pills just disappear and the pot updates at once.
+  let reducedMotion = $state(false);
+  onMount(() => {
+    const query = matchMedia("(prefers-reduced-motion: reduce)");
+    reducedMotion = query.matches;
+    const changed = () => (reducedMotion = query.matches);
+    query.addEventListener("change", changed);
+    return () => query.removeEventListener("change", changed);
+  });
+  /** The last sweep that has landed, and the one whose landing bumps the pot. */
+  let landed = $state(0);
+  let bump = $state(0);
+  const sliding = $derived(sweep !== null && sweep.hand === view.handNumber && sweep.id > landed && !reducedMotion ? sweep : null);
+  function land(id: number) {
+    if (id <= landed) return;
+    landed = id;
+    bump = id;
+  }
+  /** The slide's length from brand.css (--fx-sweep), so the pot never waits on an animation that doesn't run. */
+  function sweepMs(): number {
+    const value = getComputedStyle(document.documentElement).getPropertyValue("--fx-sweep").trim();
+    const n = parseFloat(value);
+    if (!Number.isFinite(n)) return 600;
+    return value.endsWith("ms") ? n : n * 1000;
+  }
+  $effect(() => {
+    if (sliding === null) return;
+    const id = sliding.id;
+    const timer = setTimeout(() => land(id), sweepMs() + 100);
+    return () => clearTimeout(timer);
+  });
+
+  const shownPots = $derived(sliding ? sliding.held.pots : view.pots);
+  const pots = $derived(potLabels(shownPots));
+  const sideLine = $derived(sidePotLine(shownPots));
+  const total = $derived(sliding ? sliding.held.total : totalPot(view));
   const slots = $derived(seatLayout(view.players.length));
   /** Board slots: the dealt cards, then dashed outlines for the cards still to come. */
   const undealt = $derived(Math.max(0, 5 - view.board.length));
@@ -230,7 +271,7 @@
           {#if display.returned}<p class="result-returned"><FitText text={display.returned} testid="result-returned" /></p>{/if}
         </section>
       {:else}
-        <p class="pot-total" data-testid="pot-total">POT <strong>{formatChips(total)}</strong></p>
+        <p class="pot-total" data-testid="pot-total" data-sliding={sliding !== null}>POT {#key bump}<strong class:fx-bump={bump > 0 && !reducedMotion}>{formatChips(total)}</strong>{/key}</p>
         {#if sideLine}
           <p class="pots" data-testid="pots" aria-label={sideLine}>
             {#each pots as pot, i}{#if i > 0}<span class="pot-sep" aria-hidden="true">{" · "}</span>{/if}<span class="pot" data-testid="pot" data-label={pot.label}>{pot.label} <strong>{formatChips(pot.amount)}</strong></span>{/each}
@@ -242,8 +283,11 @@
     {#each view.players as player, i (player.id)}
       {@const slot = slots[i]!}
       {#if player.bet > 0}
+        <!-- A new amount is a new pill, so a raise pops it again (CLB-110). -->
+        {#key player.bet}
         <span
           class="bet bet-{slot.bet.anchor}"
+          class:fx-pop={fxAt(betFxKey(view, player.id, player.bet)) !== null}
           style="left: {px(slot.bet.x)}; top: {px(slot.bet.y)}"
           data-testid="seat-bet"
           data-player={player.id}
@@ -251,8 +295,32 @@
           <span class="chip-icon" aria-hidden="true"></span>
           <span class="visually-hidden">{player.nickname} bet </span><span data-testid="bet-amount">{formatChips(player.bet)}</span>
         </span>
+        {/key}
       {/if}
     {/each}
+
+    <!-- The last round's bets sliding to the pot: copies of the pills, gone once they land. -->
+    {#if sliding}
+      {#each sliding.pills as pill (`${sliding.id}:${pill.playerId}`)}
+        {@const i = view.players.findIndex((p) => p.id === pill.playerId)}
+        {#if i >= 0}
+          {@const bet = slots[i]!.bet}
+          {@const to = sweepOffset(bet)}
+          <span
+            class="bet bet-{bet.anchor} fx-sweep"
+            style="left: {px(bet.x)}; top: {px(bet.y)}"
+            style:--fx-to-x={px(to.x)}
+            style:--fx-to-y={px(to.y)}
+            aria-hidden="true"
+            data-testid="sweep-bet"
+            data-player={pill.playerId}
+            onanimationend={() => land(sliding.id)}
+          >
+            <span class="chip-icon"></span><span>{formatChips(pill.amount)}</span>
+          </span>
+        {/if}
+      {/each}
+    {/if}
 
     {#each view.players as player, i (player.id)}
       {@const slot = slots[i]!}

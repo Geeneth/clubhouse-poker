@@ -4,6 +4,7 @@
   import { GameConnection, clearSession } from "../lib/connection";
   import { ServerClock } from "../lib/clock";
   import { initialFx, trackFx } from "../lib/liveFx";
+  import { initialBetFx, trackBets } from "./betFx";
   import Game from "./Game.svelte";
   import GameOver from "./GameOver.svelte";
   import { SCREEN_TITLES } from "../screens";
@@ -21,6 +22,8 @@
   const clock = new ServerClock();
   // Which cards arrived live and get their effect (CLB-109); a reload's snapshot just appears.
   let fx = $state.raw(initialFx);
+  // Bets sliding to the pot when a betting round ends (CLB-110); a reload's snapshot doesn't replay it.
+  let bets = $state.raw(initialBetFx);
 
   onMount(() => {
     const offState = connection.onState(() => {
@@ -31,6 +34,7 @@
       if (message.type === "tableView") clock.sync(message.serverNow);
       view = reduce(view, message);
       fx = trackFx(fx, message, view.game ? tableFxKeys(view.game, view.result, message.type === "tableView") : null);
+      bets = trackBets(bets, message, view.game);
       if (message.type === "error" || message.type === "roomCreated") creating = false;
     });
     connection.connect();
@@ -77,6 +81,7 @@
   {#if view.game}
     <Game view={view.game} result={view.result} roomCode={view.roomCode ?? ""}
       {fx}
+      sweep={bets.sweep}
       {clock}
       connected={live}
       hostError={view.hostError}

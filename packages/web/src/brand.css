@@ -395,6 +395,12 @@ input:focus-visible {
   --fx-flop-gap: 0.4s;
   --fx-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --fx-perspective: 900px;
+  /* A bet pill popping out of its seat (CLB-110). */
+  --fx-pop: 0.3s;
+  /* Bet pills sliding to the pot at the end of a betting round, then the pot's bump and glow. */
+  --fx-sweep: 0.6s;
+  --fx-bump: 0.4s;
+  --fx-gold: #f5c542;
 }
 
 /* A two-faced card: the front (the card's face, real text) and the back, turned away. Its faces fill it. */
@@ -475,6 +481,65 @@ input:focus-visible {
   }
 }
 
+/* A bet pill pops out with a small bounce (a new bet, or a raise that grows it). It uses the scale
+   property, not transform, so it adds to whatever transform places the pill. */
+.fx-pop {
+  animation: fx-pop var(--fx-pop) ease-out backwards;
+}
+@keyframes fx-pop {
+  0% {
+    scale: 0.6;
+  }
+  60% {
+    scale: 1.05;
+  }
+  100% {
+    scale: 1;
+  }
+}
+
+/* A bet pill's copy sliding to the pot (--fx-to-x, --fx-to-y from where it sat), shrinking to 60% and
+   fading as it lands. It ends invisible, and the page removes it when it's done. */
+.fx-sweep {
+  pointer-events: none;
+  animation: fx-sweep var(--fx-sweep) ease-in-out forwards;
+}
+@keyframes fx-sweep {
+  0% {
+    translate: 0 0;
+    scale: 1;
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    translate: var(--fx-to-x, 0) var(--fx-to-y, 0);
+    scale: 0.6;
+    opacity: 0;
+  }
+}
+
+/* The pot number bumps to 112% and back, with one gold glow. */
+.fx-bump {
+  display: inline-block;
+  animation: fx-bump var(--fx-bump) ease-out;
+}
+@keyframes fx-bump {
+  0% {
+    scale: 1;
+    text-shadow: 0 0 0 transparent;
+  }
+  40% {
+    scale: 1.12;
+    text-shadow: 0 0 0.4em var(--fx-gold), 0 0 0.15em var(--fx-gold);
+  }
+  100% {
+    scale: 1;
+    text-shadow: 0 0 0 transparent;
+  }
+}
+
 /* Reduced motion: no effect moves anything. Things appear in place at once, in their end state. */
 @media (prefers-reduced-motion: reduce) {
   :root {
@@ -482,6 +547,13 @@ input:focus-visible {
     --fx-card: 0s;
     --fx-deal-gap: 0s;
     --fx-flop-gap: 0s;
+    --fx-pop: 0s;
+    --fx-sweep: 0s;
+    --fx-bump: 0s;
+  }
+  /* Bets just disappear: no copy slides to the pot. */
+  .fx-sweep {
+    display: none !important;
   }
   *,
   *::before,
