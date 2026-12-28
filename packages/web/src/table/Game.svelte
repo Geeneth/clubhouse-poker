@@ -791,7 +791,6 @@
     border-radius: calc(14 * var(--s));
     background: var(--fx-gold);
     color: #1a0b22;
-    font-family: var(--font-heavy);
     font-size: calc(28 * var(--s));
     font-weight: 800;
     line-height: 1.15;
@@ -1035,9 +1034,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: calc(24 * var(--s));
-    /* Weight 800, as in the spec (CLB-106). The page's system-ui font can resolve to one with no bold face
-       at all (so the browser fakes it), so names use fonts that have real heavy or bold faces. */
-    font-family: var(--font-heavy);
+    /* Weight 800, as in the spec (CLB-106), in the page font, which has real bold faces (CLB-107). */
     font-weight: 800;
     color: var(--cream);
   }

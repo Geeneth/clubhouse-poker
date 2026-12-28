@@ -6,10 +6,10 @@
   --pink: #ff66c4;
   --cream: #f8f4ec;
   --muted: #b9a9cc;
-  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  /* For text at weight 800 (TV seat names): system fonts that ship real heavy or bold faces, without the
-     system-ui alias (on some Linux machines it picks a font with no bold, which the browser fakes). */
-  --font-heavy: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Liberation Sans", sans-serif;
+  /* One font stack for every page, table and phone (CLB-107). System fonts only, each with real bold and
+     heavy faces. No system-ui alias: on some Linux machines it picks a font with no bold face, which the
+     browser then fakes for every bold piece of text. Liberation Sans covers those machines. */
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Liberation Sans", sans-serif;
   color-scheme: dark;
 }
 
@@ -174,7 +174,8 @@ input:focus-visible {
 
 .room-code {
   margin: 0;
-  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  /* Liberation Mono gives Linux machines a real bold face here too (CLB-107). */
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
   font-weight: 800;
   font-size: clamp(5rem, 11vw, 10rem);
   letter-spacing: 0.08em;
