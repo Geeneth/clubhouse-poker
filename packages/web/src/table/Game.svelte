@@ -12,9 +12,13 @@
     betFxKey,
     blindClock,
     cardIsRed,
+    cardKey,
     cardRank,
     formatChips,
     formatClock,
+    heldStack,
+    POT_POINT,
+    potFlyOffset,
     MIDDLE,
     OVAL,
     potLabels,
@@ -33,6 +37,11 @@
     turnShare,
     turnWarning,
     warnSecond,
+    WIN_FX_KEY,
+    winCardState,
+    winMoment,
+    winStart,
+    winTimeline,
   } from "./gameState";
 
   let {
@@ -169,13 +178,14 @@
     landed = id;
     bump = id;
   }
-  /** The slide's length from brand.css (--fx-sweep), so the pot never waits on an animation that doesn't run. */
-  function sweepMs(): number {
-    const value = getComputedStyle(document.documentElement).getPropertyValue("--fx-sweep").trim();
+  /** An effect's length from brand.css (like --fx-sweep), so nothing waits on an animation that doesn't run. */
+  function cssMs(name: string, fallback: number): number {
+    const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
     const n = parseFloat(value);
-    if (!Number.isFinite(n)) return 600;
+    if (!Number.isFinite(n)) return fallback;
     return value.endsWith("ms") ? n : n * 1000;
   }
+  const sweepMs = () => cssMs("--fx-sweep", 600);
   $effect(() => {
     if (sliding === null) return;
     const id = sliding.id;
@@ -200,11 +210,43 @@
   const dealer = $derived(slots[Math.max(0, view.players.findIndex((p) => p.id === view.button))]);
 
   const display = $derived(result && result.handNumber === view.handNumber ? resultDisplay(result, names) : null);
+
+  // The winner moment (CLB-112), all from the server's result: the winning five lift and every other
+  // shown card dims, the gold banner pops in, then a gold pill per winner flies from the pot to their
+  // seat, whose chips box flashes a gold ring as it lands. A result seen live plays it in that order;
+  // a reload's snapshot, or reduced motion, shows the final state at once.
+  const moment = $derived(display && result ? winMoment(result, names) : null);
+  const winLive = $derived(moment !== null && fxAt(WIN_FX_KEY) !== null);
+  const won = $derived(new Map((moment?.lines ?? []).map((l) => [l.playerId, l.amount])));
+  /** When each step starts (ms after the result came), from brand.css's lengths; null when it doesn't play. */
+  const timeline = $derived.by(() => {
+    if (!winLive || result === null) return null;
+    const liveFlips = result.revealed.filter((r) => fxAt(`show:${r.playerId}`) !== null).length;
+    const start = winStart(liveFlips, cssMs("--fx-card", 400), cssMs("--fx-fast", 250), sweepMs());
+    return winTimeline({ start, lift: cssMs("--fx-win-lift", 300), banner: cssMs("--fx-win-banner", 400), fly: cssMs("--fx-win-fly", 700), ring: cssMs("--fx-win-ring", 500) });
+  });
+  /** The hand whose pot pills have landed. Until then the winners' chips boxes show their stacks before the win. */
+  let landedWin = $state(0);
+  const flying = $derived(timeline !== null && !reducedMotion && landedWin !== view.handNumber && won.size > 0);
+  function landWin(hand: number) {
+    landedWin = hand;
+  }
+  $effect(() => {
+    if (!flying || timeline === null) return;
+    const hand = view.handNumber;
+    const timer = setTimeout(() => landWin(hand), timeline.ring + 100);
+    return () => clearTimeout(timer);
+  });
+  const winVars = $derived(
+    timeline === null
+      ? ""
+      : `--fx-win-lift-at: ${timeline.lift}ms; --fx-win-banner-at: ${timeline.banner}ms; --fx-win-fly-at: ${timeline.fly}ms; --fx-win-ring-at: ${timeline.ring}ms`,
+  );
 </script>
 
 <svelte:window onkeydown={onWindowKeydown} onclick={onWindowClick} />
 
-<main class="game" data-testid="game" data-paused={view.paused}>
+<main class="game" data-testid="game" data-paused={view.paused} style={winVars}>
   <header class="game-bar">
     <div class="bar-side" data-testid="host-controls" aria-label="Host controls">
       <span class="bar-item" data-testid="room-label">Room <strong>{roomCode}</strong></span>
@@ -256,7 +298,19 @@
       <ol class="board" data-testid="board" aria-label="Community cards">
         {#each view.board as card, i (`${view.handNumber}:${i}`)}
           {@const at = fxAt(`board:${i}`)}
-          <li class="card fx-flip" class:red={cardIsRed(card)} class:fx-drop-flip={at !== null} style:--fx-i={at} data-testid="board-card">
+          {@const win = display ? winCardState(moment, card) : null}
+          <li
+            class="card fx-flip"
+            class:red={cardIsRed(card)}
+            class:fx-drop-flip={at !== null}
+            class:win-lift={win === "lift"}
+            class:win-dim={win === "dim"}
+            class:win-fx={win !== null && winLive}
+            style:--fx-i={at}
+            data-testid="board-card"
+            data-card={cardKey(card)}
+            data-win={win}
+          >
             <span class="fx-face card-front"><span class="card-rank">{cardRank(card)}</span><span class="card-suit">{SUIT_SYMBOLS[card.suit]}</span></span>
             <span class="fx-face fx-back back-face" aria-hidden="true"><img src="/logo.png" alt="" /></span>
           </li>
@@ -267,7 +321,18 @@
       </ol>
       {#if display}
         <section class="result" data-testid="hand-result" data-ended-by={display.endedBy} aria-label="Hand result">
-          <h2 class="result-headline"><FitText text={display.headline} min={16} testid="result-headline" /></h2>
+          {#if moment}
+            <div class="win-banner" class:win-fx={winLive} data-testid="win-banner" data-lines={moment.lines.length}>
+              {#each moment.lines as line (line.playerId)}
+                <p class="win-line" data-testid="win-line" data-player={line.playerId}><FitText text={line.text} testid="win-line-text" /></p>
+              {:else}
+                <p class="win-line" data-testid="win-line"><FitText text={display.headline} testid="win-line-text" /></p>
+              {/each}
+            </div>
+          {/if}
+          <!-- Each pot's winners, only when that says more than the banner: side pots, or chips given back. -->
+          {#if display.pots.length > 1 || display.returned}
+          <div class="result-details" data-testid="result-details">
           <div class="result-pots">
             {#each display.pots as pot}
               <p class="result-pot" data-testid="result-pot">
@@ -277,6 +342,8 @@
             {/each}
           </div>
           {#if display.returned}<p class="result-returned"><FitText text={display.returned} testid="result-returned" /></p>{/if}
+          </div>
+          {/if}
         </section>
       {:else}
         <p class="pot-total" data-testid="pot-total" data-sliding={sliding !== null}>POT {#key bump}<strong class:fx-bump={bump > 0 && !reducedMotion}>{formatChips(total)}</strong>{/key}</p>
@@ -330,6 +397,28 @@
       {/each}
     {/if}
 
+    <!-- The pot flying to each winner (CLB-112): a gold pill per winner, gone once it lands. -->
+    {#if flying && moment}
+      {#each moment.lines as line (`${view.handNumber}:${line.playerId}`)}
+        {@const i = view.players.findIndex((p) => p.id === line.playerId)}
+        {#if i >= 0}
+          {@const to = potFlyOffset(slots[i]!)}
+          <span
+            class="bet win-pill fx-fly"
+            style="left: {px(POT_POINT.x)}; top: {px(POT_POINT.y)}"
+            style:--fx-to-x={px(to.x)}
+            style:--fx-to-y={px(to.y)}
+            aria-hidden="true"
+            data-testid="win-pill"
+            data-player={line.playerId}
+            onanimationend={() => landWin(view.handNumber)}
+          >
+            <span class="chip-icon win-chip"></span><span>{formatChips(line.amount)}</span>
+          </span>
+        {/if}
+      {/each}
+    {/if}
+
     {#each view.players as player, i (player.id)}
       {@const slot = slots[i]!}
       {@const turn = view.toAct === player.id}
@@ -365,7 +454,19 @@
           {#if seat.cards.kind === "faceUp"}
             {@const at = fxAt(`show:${player.id}`)}
             {#each seat.cards.hole as card}
-              <span class="hole fx-flip" class:red={cardIsRed(card)} class:fx-flip-in={at !== null} style:--fx-i={at} data-testid="seat-hole-card">
+              {@const win = winCardState(moment, card)}
+              <span
+                class="hole fx-flip"
+                class:red={cardIsRed(card)}
+                class:fx-flip-in={at !== null}
+                class:win-lift={win === "lift"}
+                class:win-dim={win === "dim"}
+                class:win-fx={win !== null && winLive}
+                style:--fx-i={at}
+                data-testid="seat-hole-card"
+                data-card={cardKey(card)}
+                data-win={win}
+              >
                 <span class="fx-face hole-front"><span>{cardRank(card)}</span><span>{SUIT_SYMBOLS[card.suit]}</span></span>
                 <span class="fx-face fx-back back-face" aria-hidden="true"><img src="/logo.png" alt="" /></span>
               </span>
@@ -417,9 +518,16 @@
         <span class="seat-chips-wrap">
           <!-- A new second of the warning is a new box, so it nudges again. -->
           {#key turn ? nudge : null}
-          <span class="seat-chips" class:fx-nudge={turn && nudge !== null && !view.paused} data-testid="seat-chips" data-warn={turn && warn}>
+          <span
+            class="seat-chips"
+            class:fx-nudge={turn && nudge !== null && !view.paused}
+            class:fx-ring={winLive && won.has(player.id)}
+            data-testid="seat-chips"
+            data-warn={turn && warn}
+            data-won={won.has(player.id) ? won.get(player.id) : undefined}
+          >
             {#if seat.chips.kind === "amount"}
-              <span data-testid="seat-stack">{seat.chips.amount}</span>
+              <span data-testid="seat-stack" data-held={flying && won.has(player.id)}>{flying && won.has(player.id) ? heldStack(seat.chips.amount, won.get(player.id)!) : seat.chips.amount}</span>
             {:else}
               <span class="chips-label" data-testid="seat-chips-label">{seat.chips.text}</span>
             {/if}
@@ -653,16 +761,58 @@
     color: var(--muted);
   }
   .result {
-    /* Takes the pot's place under the cards (the pot has been paid out by then). */
+    /* Takes the pot's place under the cards (the pot has been paid out by then): the gold winner
+       banner (CLB-112), then each pot's winners. */
     box-sizing: border-box;
     width: 100%;
-    padding: calc(6 * var(--s)) calc(16 * var(--s));
-    background: rgb(27 11 48 / 85%);
-    border: calc(2 * var(--s)) solid var(--pink);
-    border-radius: calc(14 * var(--s));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: calc(4 * var(--s));
     font-size: calc(20 * var(--s));
     line-height: 1.3;
     text-align: center;
+  }
+  .result-details {
+    box-sizing: border-box;
+    width: 100%;
+    padding: calc(4 * var(--s)) calc(16 * var(--s));
+    background: rgb(27 11 48 / 85%);
+    border: calc(2 * var(--s)) solid var(--pink);
+    border-radius: calc(14 * var(--s));
+  }
+  .win-banner {
+    /* Gold, dark text, 28px heavy (CLB-112). One line per winner. */
+    position: relative;
+    z-index: 2;
+    box-sizing: border-box;
+    max-width: 100%;
+    padding: calc(4 * var(--s)) calc(28 * var(--s));
+    border-radius: calc(14 * var(--s));
+    background: var(--fx-gold);
+    color: #1a0b22;
+    font-family: var(--font-heavy);
+    font-size: calc(28 * var(--s));
+    font-weight: 800;
+    line-height: 1.15;
+    box-shadow: 0 0 calc(24 * var(--s)) rgb(245 197 66 / 45%);
+  }
+  .result .win-line {
+    margin: 0;
+  }
+  .bet.win-pill {
+    /* The pot on its way to a winner: a gold pill, centred on the pot, above the seats. */
+    z-index: 5;
+    transform: translate(-50%, -50%);
+    background: var(--fx-gold);
+    border-color: var(--fx-gold);
+    color: #1a0b22;
+  }
+  .win-chip {
+    background:
+      radial-gradient(circle, #1a0b22 0 34%, var(--fx-gold) 35% 44%, transparent 45%),
+      repeating-conic-gradient(#1a0b22 0 30deg, var(--fx-gold) 30deg 45deg);
+    box-shadow: 0 0 0 calc(2 * var(--s)) #1a0b22;
   }
   .result p {
     margin: 0;
@@ -682,12 +832,6 @@
   }
   .result-pot .pot-label {
     flex: none;
-  }
-  .result-headline {
-    margin: 0;
-    font-size: calc(34 * var(--s));
-    line-height: 1.2;
-    color: var(--pink);
   }
   .seat {
     /* Sizes are the design's px at 1920x1080, times --s, so the seat scales with the screen.

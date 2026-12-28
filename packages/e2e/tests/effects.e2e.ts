@@ -144,7 +144,9 @@ test.describe("with motion", () => {
       await drive(ada, bots, observer, () => observer.handResult?.result.handNumber === 1);
       await expect(tv.locator('[data-testid="seat"][data-cards="faceUp"]')).toHaveCount(2);
       const shown = await styles(tv, '[data-testid="seat-hole-card"]');
-      expect(shown.map((c) => [c.name, c.delay])).toEqual([
+      // The winner's cards also get the winner moment's lift (CLB-112) after their flip: compare the flip only.
+      const first = (list: string) => list.split(", ")[0];
+      expect(shown.map((c) => [first(c.name), first(c.delay)])).toEqual([
         ["fx-flip", "0s"],
         ["fx-flip", "0s"],
         ["fx-flip", "0.25s"],

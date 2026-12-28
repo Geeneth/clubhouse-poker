@@ -402,6 +402,13 @@ export interface RevealedHandView {
   readonly category: HandCategory;
   /** The five cards that make the hand. */
   readonly cards: readonly CardView[];
+  /**
+   * The ranks that name the hand, most important first, straight from the engine's ranking (CLB-112),
+   * so screens can say "Two pair, aces and sixes" without working anything out. Rank is 2 to 14 as in
+   * CardView. Pairs, trips and quads: the grouped ranks, then kickers. Straights: just the top card
+   * (5 for A-2-3-4-5). Flushes and high card: all five, highest first.
+   */
+  readonly ranks: readonly number[];
 }
 
 export interface PlayerAmount {
