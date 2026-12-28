@@ -35,8 +35,8 @@ Rules that must hold at all times, in every code path. They come from the vision
 ## Secrecy and fairness
 
 20. **Hidden cards are never sent to other players.** A client only ever receives what its own screen is allowed to see. A phone gets its own hole cards and nobody else's.
-21. **The table screen never receives hole cards before showdown,** and never receives the undealt deck.
-22. **Folded players' cards are never revealed.** Only hands that reach showdown are shown, and only at the end of the hand.
+21. **The table screen never receives hole cards before showdown,** and never receives the undealt deck. An all-in run-out counts as showdown: once no more betting is possible in the hand (every player still in is all in, or all but one), the table screen may receive the hole cards of the players still in the hand, before the remaining board cards. Board cards are still only sent as each is dealt.
+22. **Folded players' cards are never revealed.** Only hands that reach showdown are shown, and only at the end of the hand, or from the start of an all-in run-out (see 21).
 23. **Busted players, spectators and kicked players never receive hole cards** of players still in a hand.
 24. **The server is authoritative.** Clients send intents only. Clients never decide the outcome, the deck order or another player's state.
 25. **Deck order is never exposed** to any client, in any message, before or after the hand.
