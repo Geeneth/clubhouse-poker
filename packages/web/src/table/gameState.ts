@@ -17,6 +17,31 @@ export function turnMsLeft(view: TableView, timeLeft: (deadline: number) => numb
   return view.turnEndsAt === null ? null : timeLeft(view.turnEndsAt);
 }
 
+/** The last seconds of a turn (CLB-111): the TV bar turns orange and the chips box nudges, the phone edge turns orange and buzzes once. */
+export const TURN_WARN_MS = 10_000;
+
+/**
+ * The share of the turn still left, from 1 (it just started) down to 0 (time's up): the TV turn bar's
+ * scaleX. `msLeft` is turnMsLeft() (so it is frozen while paused) and `turnMs` the view's whole turn length.
+ */
+export function turnShare(msLeft: number, turnMs: number): number {
+  if (!(turnMs > 0)) return 0;
+  return Math.min(1, Math.max(0, msLeft / turnMs));
+}
+
+/** True in the last TURN_WARN_MS of a turn (null: nobody is to act, so no warning). */
+export function turnWarning(msLeft: number | null): boolean {
+  return msLeft !== null && msLeft <= TURN_WARN_MS;
+}
+
+/**
+ * Which second of the warning it is, so the TV chips box nudges once each second; null outside the
+ * warning. While paused the time left is frozen, so this stays the same and the box stops nudging.
+ */
+export function warnSecond(msLeft: number | null): number | null {
+  return turnWarning(msLeft) ? Math.ceil(msLeft! / 1000) : null;
+}
+
 export type BlindClock =
   | { readonly kind: "stopped" }
   | { readonly kind: "counting"; readonly msLeft: number }

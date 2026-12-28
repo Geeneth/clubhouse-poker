@@ -13,6 +13,7 @@ import type {
   TablePlayerView,
 } from "@clubhouse/server/protocol";
 import type { FxKeys } from "../lib/liveFx";
+import { TURN_WARN_MS } from "../table/gameState";
 
 export interface HandState {
   readonly view: PlayerView | null;
@@ -67,6 +68,35 @@ export function applyView(state: HandState, view: PlayerView): { state: HandStat
   const startsTurn = mine && !view.table.paused && view.legalActions.length > 0 && !hadTurn;
   const result = state.result !== null && view.table.handNumber > state.result.handNumber ? null : state.result;
   return { state: { ...state, view, actions, error: sameTurn ? state.error : null, startStack: startStackFor(state, view), result }, startsTurn };
+}
+
+/** Tracks the 10-seconds-left buzz (CLB-111) so it fires at most once per turn. */
+export interface WarnBuzz {
+  /** The turn being tracked ("hand:turnId"), or null when it isn't this player's turn. */
+  readonly turn: string | null;
+  /** The last time left seen on this turn (kept through a pause, when there is none). */
+  readonly last: number | null;
+  readonly fired: boolean;
+}
+export const noWarnBuzz: WarnBuzz = { turn: null, last: null, fired: false };
+
+/** "hand:turnId" while it's this player's turn, otherwise null. */
+export function myTurnKey(view: PlayerView): string | null {
+  return isMyTurn(view) && view.table.turnId !== null ? `${view.table.handNumber}:${view.table.turnId}` : null;
+}
+
+/**
+ * Called on every countdown tick with the turn (myTurnKey) and the running time left (null while
+ * paused). `buzz` is true once per turn, when the time left goes from above TURN_WARN_MS to at or
+ * below it. A turn first seen with 10 seconds or less left (a reload, or a timer of 10 seconds) gets
+ * no second buzz: the turn-start buzz has just fired.
+ */
+export function warnBuzz(state: WarnBuzz, turn: string | null, msLeft: number | null): { state: WarnBuzz; buzz: boolean } {
+  if (turn === null) return { state: noWarnBuzz, buzz: false };
+  if (turn !== state.turn) return { state: { turn, last: msLeft, fired: false }, buzz: false };
+  if (msLeft === null) return { state, buzz: false };
+  const buzz = !state.fired && state.last !== null && state.last > TURN_WARN_MS && msLeft <= TURN_WARN_MS;
+  return { state: { turn, last: msLeft, fired: state.fired || buzz }, buzz };
 }
 
 /**
@@ -367,6 +397,11 @@ export function phoneFxKeys(view: PlayerView, fromView: boolean): FxKeys {
     hand: view.table.handNumber,
     fromView,
     stageComplete: view.table.stage === "complete",
-    keys: view.hole ? ["hole:cards"] : [],
+    keys: [...(view.hole ? ["hole:cards"] : []), ...turnFxKeys(view)],
   };
+}
+
+/** Your turn is a thing that arrives (CLB-111): "turn:<turnId>", so the edge only flashes for a turn that starts live. */
+function turnFxKeys(view: PlayerView): string[] {
+  return isMyTurn(view) && view.table.turnId !== null ? [`turn:${view.table.turnId}`] : [];
 }

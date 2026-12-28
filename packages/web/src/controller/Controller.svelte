@@ -141,7 +141,7 @@
     if (!connection.send(message)) pendingJoin = message;
   }
 
-  /** Vibrate when the turn starts, where the browser allows it. */
+  /** Vibrate (about 200ms) when the turn starts and at 10 seconds left, where the browser allows it (not on iPhones). */
   function buzz() {
     try {
       globalThis.navigator?.vibrate?.(200);
@@ -243,7 +243,7 @@
   {:else if view.screen === "waiting" && hand.view && hand.view.busted}
     <Spectator {hand} {offline} onRebuy={rebuy} />
   {:else if view.screen === "waiting" && hand.view}
-    <Hand {hand} {clock} {fx} {offline} onAct={act} />
+    <Hand {hand} {clock} {fx} {offline} onAct={act} onWarn={buzz} />
   {:else if view.screen === "waiting"}
     <section class="waiting" data-testid="waiting">
       <p class="you">You're in as <strong data-testid="my-name">{view.me?.nickname}</strong></p>

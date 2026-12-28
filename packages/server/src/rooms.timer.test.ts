@@ -3,6 +3,7 @@
 import { describe, expect, test } from "vitest";
 import { legalActions, seededRandomInt } from "@clubhouse/engine";
 import { RoomError, RoomStore } from "./rooms";
+import { tableView } from "./views";
 
 function setup(nicknames: string[], turnTimerSeconds?: number) {
   let now = 1_000_000;
@@ -34,6 +35,15 @@ const reasonOf = (f: () => unknown): string | undefined => {
 };
 
 describe("turn clock", () => {
+  test("the table view says how long a whole turn lasts, so screens can draw the time left as a bar (CLB-111)", () => {
+    const { room, tick } = setup(["Ada", "Bob", "Cy"], 15);
+    const everyone = new Set(room().players.map((p) => p.id));
+    expect(tableView(room(), everyone)!.turnMs).toBe(15_000);
+    tick(4_000);
+    // The whole turn's length stays the same while the time left runs down.
+    expect(tableView(room(), everyone)!.turnMs).toBe(15_000);
+  });
+
   test("starts for the first player to act, with the host's timer length", () => {
     const { room, toAct, now } = setup(["Ada", "Bob", "Cy"], 15);
     expect(room().turn).toEqual({ id: expect.any(Number), playerId: toAct(), endsAt: now() + 15_000 });

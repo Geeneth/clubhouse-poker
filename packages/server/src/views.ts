@@ -79,6 +79,7 @@ export function tableView(room: Room, connected: ReadonlySet<string>): TableView
     toAct: h.toAct === null ? null : idAtSeat(live, h.toAct),
     turnEndsAt: room.turn ? room.turn.endsAt : null,
     turnId: room.turn ? room.turn.id : null,
+    turnMs: room.settings.turnTimerSeconds * 1000,
     players,
     waitingForRebuy: room.waitingForRebuy,
     paused: room.pausedAt !== null,

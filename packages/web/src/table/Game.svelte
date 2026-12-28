@@ -30,6 +30,9 @@
     sweepOffset,
     totalPot,
     turnMsLeft,
+    turnShare,
+    turnWarning,
+    warnSecond,
   } from "./gameState";
 
   let {
@@ -140,6 +143,11 @@
     return clock.timeLeft(deadline);
   };
   const turnLeft = $derived(turnMsLeft(view, timeLeft));
+  // The turn bar under the acting seat's chips box (CLB-111): its scaleX is the share of the turn left,
+  // straight from the server's deadline (frozen while paused). The last 10 seconds turn it orange and
+  // nudge the chips box once each second (no nudge under reduced motion: brand.css stops animations).
+  const warn = $derived(turnWarning(turnLeft));
+  const nudge = $derived(warnSecond(turnLeft));
   const blinds = $derived(blindClock(view, timeLeft));
   // Bets sliding to the pot (CLB-110). While the pills slide, the pot shows what it showed before the
   // round ended; the moment they land it shows the view's own amounts and bumps. Under reduced motion
@@ -406,11 +414,21 @@
             </strong>
           {/if}
         </span>
-        <span class="seat-chips" data-testid="seat-chips">
-          {#if seat.chips.kind === "amount"}
-            <span data-testid="seat-stack">{seat.chips.amount}</span>
-          {:else}
-            <span class="chips-label" data-testid="seat-chips-label">{seat.chips.text}</span>
+        <span class="seat-chips-wrap">
+          <!-- A new second of the warning is a new box, so it nudges again. -->
+          {#key turn ? nudge : null}
+          <span class="seat-chips" class:fx-nudge={turn && nudge !== null && !view.paused} data-testid="seat-chips" data-warn={turn && warn}>
+            {#if seat.chips.kind === "amount"}
+              <span data-testid="seat-stack">{seat.chips.amount}</span>
+            {:else}
+              <span class="chips-label" data-testid="seat-chips-label">{seat.chips.text}</span>
+            {/if}
+          </span>
+          {/key}
+          {#if turn && turnLeft !== null}
+            <span class="turn-bar" class:warn data-testid="turn-bar" data-warn={warn} aria-hidden="true">
+              <span class="turn-bar-fill" data-testid="turn-bar-fill" style:transform="scaleX({turnShare(turnLeft, view.turnMs)})"></span>
+            </span>
           {/if}
         </span>
         <!-- The button's name is "Options for NAME"; what the seat shows is read as its description. -->
@@ -921,6 +939,31 @@
   }
   .chips-label {
     color: var(--pink);
+  }
+  .seat-chips-wrap {
+    /* The turn bar hangs just under the chips box without changing the seat's size or place. */
+    position: relative;
+    display: block;
+  }
+  .turn-bar {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(100% + 6 * var(--s));
+    height: 6px;
+    border-radius: 3px;
+    overflow: hidden;
+    background: #3a2856;
+  }
+  .turn-bar-fill {
+    /* Shrinks from the right: scaleX is the share of the turn left (set inline from the server's deadline). */
+    position: absolute;
+    inset: 0;
+    background: var(--cream);
+    transform-origin: left center;
+  }
+  .turn-bar.warn .turn-bar-fill {
+    background: var(--fx-warn);
   }
   .seat.turn .seat-chips {
     background: var(--pink);

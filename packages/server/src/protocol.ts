@@ -329,6 +329,8 @@ export interface TableView {
   readonly turnEndsAt: number | null;
   /** Identifies the current turn (a new one starts after every action), or null when nobody can act. */
   readonly turnId: number | null;
+  /** How long a whole turn lasts, in milliseconds (the room's turn timer setting), for drawing the time left as a share of it. */
+  readonly turnMs: number;
   /** Every seated player, in seat order. */
   readonly players: readonly TablePlayerView[];
   /**
