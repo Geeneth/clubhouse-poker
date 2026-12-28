@@ -6,6 +6,7 @@
   import { onMount } from "svelte";
   import type { PlayerAction } from "@clubhouse/server/protocol";
   import type { ServerClock } from "../lib/clock";
+  import { initialFx, liveIndex, type FxState } from "../lib/liveFx";
   import HandResult from "./HandResult.svelte";
   import HoleCards from "./HoleCards.svelte";
   import PotBar from "./PotBar.svelte";
@@ -30,9 +31,10 @@
   let {
     hand,
     clock,
+    fx = initialFx,
     offline = false,
     onAct,
-  }: { hand: HandState; clock: ServerClock; /** The connection is down: nothing can be sent. */ offline?: boolean; onAct: (action: PlayerAction) => void } = $props();
+  }: { hand: HandState; clock: ServerClock; /** Whether your cards arrived live and flip (CLB-109). */ fx?: FxState; /** The connection is down: nothing can be sent. */ offline?: boolean; onAct: (action: PlayerAction) => void } = $props();
 
   let tick = $state(0);
   onMount(() => {
@@ -73,7 +75,7 @@
 </script>
 
 <section class="hand" data-testid="hand" data-paused={paused} data-mode={mode} data-footer={footer.kind}>
-  <HoleCards hole={view.hole} dim={mode === "folded"} small={footer.kind === "myTurn"} />
+  <HoleCards hole={view.hole} handNumber={table.handNumber} flip={liveIndex(fx, table.handNumber, "hole:cards") !== null} dim={mode === "folded"} small={footer.kind === "myTurn"} />
 
   <PotBar amount={potSize(view)} compact={footer.kind === "myTurn"} />
 

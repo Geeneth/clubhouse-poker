@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import type { TablePlayerView, TableView } from "@clubhouse/server/protocol";
 import type { HandResultView } from "@clubhouse/server/protocol";
 import { BET_PILL, betRect, BOARD_CARD, formatChips, MIDDLE, OVAL, overlaps, seatLayout, seatRect, SEAT, sidePotLine, STAGE } from "./gameState";
-import { SEAT_PANEL, seatOptionsLabel, seatPanelRect } from "./gameState";
+import { SEAT_PANEL, seatOptionsLabel, seatPanelRect, tableFxKeys } from "./gameState";
 import { blindClock, categoryName, formatClock, potLabels, resultDisplay, seatBadges, seatDisplay, seatFolded, statusText, totalPot, turnMsLeft } from "./gameState";
 
 function player(id: string, over: Partial<TablePlayerView> = {}): TablePlayerView {
@@ -384,5 +384,24 @@ describe("kicked seat (CLB-105)", () => {
     const wasAllIn = player("b", { status: "allIn", stack: 0, bet: 0, kicked: true });
     expect(seatDisplay(wasAllIn, { stage: "betting" }, null)).toMatchObject({ allInBanner: false, chips: { kind: "label", text: "Kicked" }, out: false });
     expect(seatDisplay(wasAllIn, { stage: "complete" }, null)).toMatchObject({ chips: { kind: "label", text: "Kicked" }, out: false });
+  });
+});
+
+describe("table effect keys (CLB-109)", () => {
+  const reveal = (playerId: string) => ({ playerId, hole: [], category: "pair" as const, cards: [] });
+  test("card backs in dealing order, seat by seat from left of the button, skipping seats with no cards", () => {
+    const v = view({ button: "b", players: [player("a"), player("b"), player("c", { status: "out", stack: 0 }), player("d")] });
+    expect(tableFxKeys(v, null, true).keys).toEqual(["deal:d:0", "deal:d:1", "deal:a:0", "deal:a:1", "deal:b:0", "deal:b:1"]);
+  });
+
+  test("board cards, then the hands shown at this hand's showdown only", () => {
+    const v = view({ players: [player("a")], board: [{ rank: 2, suit: "clubs" }, { rank: 3, suit: "clubs" }, { rank: 4, suit: "clubs" }], stage: "complete" });
+    const showdown: HandResultView = { handNumber: 1, endedBy: "showdown", board: [], pots: [], winners: [], returned: [], revealed: [reveal("a")] };
+    expect(tableFxKeys(v, showdown, false)).toEqual({
+      hand: 1, fromView: false, stageComplete: true,
+      keys: ["deal:a:0", "deal:a:1", "board:0", "board:1", "board:2", "show:a"],
+    });
+    expect(tableFxKeys(v, { ...showdown, handNumber: 0 }, false).keys).not.toContain("show:a");
+    expect(tableFxKeys(v, { ...showdown, endedBy: "fold", revealed: [] }, false).keys).not.toContain("show:a");
   });
 });

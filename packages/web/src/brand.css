@@ -1,4 +1,5 @@
-/* Brand base shared by the table screen and the phone controller. No animations yet. */
+/* Brand base shared by the table screen and the phone controller. The effects (timings, flips, the
+   reduced-motion rule) are at the end of this file. */
 :root {
   --bg: #0b0714;
   --bg-raised: #17102a;
@@ -375,4 +376,117 @@ input:focus-visible {
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* ---------------------------------------------------------------------------------------------
+   Effects (CLB-109). Every effect's timing comes from these values, and every effect is a CSS
+   animation that starts from somewhere else and ends at the element's normal style: the end state
+   is right even if an animation never runs. Pages add an effect's class only to things that arrived
+   live (see lib/liveFx.ts), with --fx-i as the thing's place in its batch for staggering.
+   --------------------------------------------------------------------------------------------- */
+:root {
+  /* A quick pop or fade, and the stagger between seats flipping at showdown. */
+  --fx-fast: 0.25s;
+  /* One card's move: a deal flight, a slide or a flip. */
+  --fx-card: 0.4s;
+  /* Between one dealt card and the next. */
+  --fx-deal-gap: 0.2s;
+  /* Between the flop's cards. */
+  --fx-flop-gap: 0.4s;
+  --fx-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --fx-perspective: 900px;
+}
+
+/* A two-faced card: the front (the card's face, real text) and the back, turned away. Its faces fill it. */
+.fx-flip {
+  position: relative;
+  transform-style: preserve-3d;
+}
+.fx-face {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.fx-back {
+  transform: rotateY(180deg);
+}
+
+/* Flip face up (phone hole cards, showdown hands). */
+.fx-flip-in {
+  animation: fx-flip var(--fx-card) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-gap, var(--fx-card)));
+}
+@keyframes fx-flip {
+  from {
+    transform: perspective(var(--fx-perspective)) rotateY(180deg);
+  }
+  to {
+    transform: perspective(var(--fx-perspective)) rotateY(0deg);
+  }
+}
+
+/* Board cards: slide down from above the board face down, then flip face up. The faces fade in, not
+   the card: opacity on the card itself would flatten it and show its front mirrored mid-flip. */
+.fx-drop-flip {
+  animation: fx-drop-flip calc(var(--fx-card) * 2) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-flop-gap));
+}
+.fx-drop-flip > .fx-face {
+  animation: fx-appear var(--fx-card) linear backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-flop-gap));
+}
+@keyframes fx-drop-flip {
+  0% {
+    transform: perspective(var(--fx-perspective)) translateY(-70%) rotateY(180deg);
+  }
+  50% {
+    transform: perspective(var(--fx-perspective)) translateY(0) rotateY(180deg);
+  }
+  100% {
+    transform: perspective(var(--fx-perspective)) translateY(0) rotateY(0deg);
+  }
+}
+@keyframes fx-appear {
+  from {
+    opacity: 0;
+  }
+}
+
+/* A card back flying in from the dealer button (--fx-from-x, --fx-from-y), landing tilted (--fx-tilt), then straightening. */
+.fx-deal {
+  animation: fx-deal var(--fx-card) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-deal-gap));
+}
+@keyframes fx-deal {
+  0% {
+    opacity: 0;
+    transform: translate(var(--fx-from-x, 0), var(--fx-from-y, 0)) rotate(-25deg) scale(0.6);
+  }
+  15% {
+    opacity: 1;
+  }
+  70% {
+    transform: translate(0, 0) rotate(var(--fx-tilt, 6deg)) scale(1);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+/* Reduced motion: no effect moves anything. Things appear in place at once, in their end state. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --fx-fast: 0s;
+    --fx-card: 0s;
+    --fx-deal-gap: 0s;
+    --fx-flop-gap: 0s;
+  }
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

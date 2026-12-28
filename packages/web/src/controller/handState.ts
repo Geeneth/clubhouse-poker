@@ -12,6 +12,7 @@ import type {
   StandingView,
   TablePlayerView,
 } from "@clubhouse/server/protocol";
+import type { FxKeys } from "../lib/liveFx";
 
 export interface HandState {
   readonly view: PlayerView | null;
@@ -358,4 +359,14 @@ export function footerFor(view: PlayerView): Footer {
 /** The pieces of "Waiting for NAME" (the name is shown in pink), or a plain line between turns. */
 export function waitingText(footer: Footer): { lead: string; name: string | null } {
   return footer.turnName === null ? { lead: "Waiting…", name: null } : { lead: "Waiting for ", name: footer.turnName };
+}
+
+/** What the phone shows that can arrive with an effect (CLB-109): your hole cards, which flip face up. */
+export function phoneFxKeys(view: PlayerView, fromView: boolean): FxKeys {
+  return {
+    hand: view.table.handNumber,
+    fromView,
+    stageComplete: view.table.stage === "complete",
+    keys: view.hole ? ["hole:cards"] : [],
+  };
 }

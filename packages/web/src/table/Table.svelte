@@ -3,10 +3,12 @@
   import Brand from "../lib/Brand.svelte";
   import { GameConnection, clearSession } from "../lib/connection";
   import { ServerClock } from "../lib/clock";
+  import { initialFx, trackFx } from "../lib/liveFx";
   import Game from "./Game.svelte";
   import GameOver from "./GameOver.svelte";
   import { SCREEN_TITLES } from "../screens";
   import Lobby from "./Lobby.svelte";
+  import { tableFxKeys } from "./gameState";
   import { initialState, reduce, sentHostAction, sentSetting, type SettingField } from "./lobbyState";
   import type { BlindSpeed } from "@clubhouse/server/protocol";
 
@@ -17,6 +19,8 @@
   let view = $state(initialState(connection.roomCode !== null));
   let creating = $state(false);
   const clock = new ServerClock();
+  // Which cards arrived live and get their effect (CLB-109); a reload's snapshot just appears.
+  let fx = $state.raw(initialFx);
 
   onMount(() => {
     const offState = connection.onState(() => {
@@ -26,6 +30,7 @@
     const offMessage = connection.onMessage((message) => {
       if (message.type === "tableView") clock.sync(message.serverNow);
       view = reduce(view, message);
+      fx = trackFx(fx, message, view.game ? tableFxKeys(view.game, view.result, message.type === "tableView") : null);
       if (message.type === "error" || message.type === "roomCreated") creating = false;
     });
     connection.connect();
@@ -71,6 +76,7 @@
 {:else if view.screen === "game"}
   {#if view.game}
     <Game view={view.game} result={view.result} roomCode={view.roomCode ?? ""}
+      {fx}
       {clock}
       connected={live}
       hostError={view.hostError}

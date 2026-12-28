@@ -5,18 +5,31 @@
   import type { CardView } from "@clubhouse/server/protocol";
   import { cardIsRed, cardRank, SUIT_SYMBOLS } from "../table/gameState";
 
+  // They flip face up when they arrive live (CLB-109): a reload just shows them.
   let {
     hole,
+    handNumber = 0,
+    flip = false,
     dim = false,
     small = false,
-  }: { hole: readonly CardView[] | null; dim?: boolean; /** Your own turn (CLB-101): cards at most 140x196. */ small?: boolean } = $props();
+  }: {
+    hole: readonly CardView[] | null;
+    /** A new hand gets new cards, so the flip plays again. */
+    handNumber?: number;
+    /** The cards arrived live: they flip face up. */
+    flip?: boolean;
+    dim?: boolean;
+    /** Your own turn (CLB-101): cards at most 140x196. */
+    small?: boolean;
+  } = $props();
 </script>
 
 <div class="cards" class:dim class:small data-testid="hole-cards" aria-label="Your cards">
   {#if hole}
-    {#each hole as card}
-      <span class="card" class:red={cardIsRed(card)} data-testid="hole-card"
-        ><span class="rank">{cardRank(card)}</span><span class="suit" aria-label={card.suit}>{SUIT_SYMBOLS[card.suit]}</span></span
+    {#each hole as card, i (`${handNumber}:${i}`)}
+      <span class="card fx-flip" class:fx-flip-in={flip} class:red={cardIsRed(card)} data-testid="hole-card"
+        ><span class="fx-face front"><span class="rank">{cardRank(card)}</span><span class="suit" aria-label={card.suit}>{SUIT_SYMBOLS[card.suit]}</span></span
+        ><span class="fx-face fx-back back" aria-hidden="true"></span></span
       >
     {/each}
   {:else}
@@ -41,18 +54,29 @@
     /* The card's width: its column, or less if the row has shrunk. Text sizes follow it (56px rank and 104px suit at 168px). */
     --cw: min(calc((100cqw - 14px) / 2), calc(100cqh * 5 / 7));
     position: relative;
+    width: var(--cw);
+    aspect-ratio: 5 / 7;
+    color: #1a1026;
+    border-radius: 16px;
+    font-weight: 700;
+    line-height: 1;
+    /* Both cards flip together: one flip. */
+    --fx-gap: 0s;
+  }
+  .front,
+  .back {
+    box-shadow: 0 10px 24px rgb(0 0 0 / 45%);
+  }
+  .front {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    width: var(--cw);
-    aspect-ratio: 5 / 7;
     padding: calc(var(--cw) * 0.08) calc(var(--cw) * 0.1);
-    color: #1a1026;
     background: var(--cream);
-    border-radius: 16px;
-    box-shadow: 0 10px 24px rgb(0 0 0 / 45%);
-    font-weight: 700;
-    line-height: 1;
+  }
+  .back {
+    background: #2a1247;
+    border: 3px solid var(--pink);
   }
   /* Your own turn (CLB-101): each card at most 140x196, rank 44px and suit 80px at full size. */
   .cards.small {

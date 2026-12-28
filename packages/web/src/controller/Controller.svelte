@@ -18,10 +18,12 @@
     clearError,
     clearResult,
     emptyHand,
+    phoneFxKeys,
     rebuyMessage,
     standingsFor,
   } from "./handState";
   import { GameConnection } from "../lib/connection";
+  import { initialFx, trackFx } from "../lib/liveFx";
   import { SCREEN_TITLES } from "../screens";
   import {
     RATE_LIMIT_COOLDOWN_MS,
@@ -48,6 +50,8 @@
   // The in-hand screen: the latest playerView and what to show from it.
   const clock = new ServerClock();
   let hand = $state(emptyHand);
+  // Whether your cards arrived live and flip (CLB-109); a reload's snapshot just appears.
+  let fx = $state.raw(initialFx);
   // Set when the night ends: the final standings replace the hand screen.
   let over = $state<GameOverMessage | null>(null);
   let resultTimer: ReturnType<typeof setTimeout> | null = null;
@@ -93,6 +97,7 @@
           hand = emptyHand;
           over = null;
         }
+        fx = trackFx(fx, message, hand.view ? phoneFxKeys(hand.view, message.type === "playerView") : null);
         const before = view.rateLimited;
         view = reduce(view, message);
         if (view.rateLimited && !before) startCooldown();
@@ -238,7 +243,7 @@
   {:else if view.screen === "waiting" && hand.view && hand.view.busted}
     <Spectator {hand} {offline} onRebuy={rebuy} />
   {:else if view.screen === "waiting" && hand.view}
-    <Hand {hand} {clock} {offline} onAct={act} />
+    <Hand {hand} {clock} {fx} {offline} onAct={act} />
   {:else if view.screen === "waiting"}
     <section class="waiting" data-testid="waiting">
       <p class="you">You're in as <strong data-testid="my-name">{view.me?.nickname}</strong></p>
