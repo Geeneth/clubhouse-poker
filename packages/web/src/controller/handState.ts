@@ -100,14 +100,17 @@ export function warnBuzz(state: WarnBuzz, turn: string | null, msLeft: number | 
 }
 
 /**
- * The stack this player started the hand with. Preflop, stack plus the bet on the street is exactly
- * that (only this street's chips are in `bet`); later streets can't tell, so it stays unknown.
+ * The stack this player started the hand with. During preflop betting, before any bets are swept into
+ * the pot, stack plus the bet on the street is exactly that (only this street's chips are in `bet`).
+ * Once chips are in the pot (a preflop all-in run-out, CLB-117), the hand is complete, or on later
+ * streets, it can't be told, so it stays unknown and the phone shows no net result (CLB-122).
  */
 function startStackFor(state: HandState, view: PlayerView): HandState["startStack"] {
   const n = view.table.handNumber;
   if (state.startStack?.handNumber === n) return state.startStack;
   const mine = me(view);
   if (!mine || mine.status === "out" || view.table.street !== "preflop") return null;
+  if (view.table.pot > 0 || view.table.stage !== "betting") return null;
   return { handNumber: n, stack: mine.stack + mine.bet };
 }
 
