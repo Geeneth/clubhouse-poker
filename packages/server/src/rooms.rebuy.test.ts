@@ -355,3 +355,58 @@ describe("views after a rebuy while the night waits for one (CLB-120)", () => {
     for (const s of room.table!.seats) if (s) expect(tv.players.find((p) => p.id === s.id)!.stack).toBe(s.stack);
   });
 });
+
+describe("a finished night never waits for a rebuy (CLB-123)", () => {
+  test("the host ending the night mid run-out, with the loser's rebuy unused, leaves waitingForRebuy false", () => {
+    const { store, code, ids } = started(2, 4, 1000);
+    const toAct = () => {
+      const h = store.getRoom(code)!.hand!.hand;
+      return h.players.find((p) => p.seat === h.toAct)!.id;
+    };
+    store.act(code, toAct(), { type: "allIn" });
+    store.act(code, toAct(), { type: "call" });
+    const mid = store.getRoom(code)!;
+    expect(mid.runOutBoard).not.toBeNull();
+    // One player wins every chip and the loser still has their rebuy.
+    expect(mid.hand!.hand.players.map((p) => p.stack).sort((a, b) => a - b)).toEqual([0, 2000]);
+    expect(mid.rebuys).toEqual([]);
+
+    const over = store.endNight(code);
+    expect(over.reason).toBe("hostEnded");
+    const room = store.getRoom(code)!;
+    expect(room.phase).toBe("over");
+    expect(room.waitingForRebuy).toBe(false);
+    expect(tableView(room, everyone(ids))!.waitingForRebuy).toBe(false);
+    for (const id of ids) expect(playerView(room, id, everyone(ids))!.table.waitingForRebuy).toBe(false);
+  });
+
+  test("a waiting rebuy that wins the night after the chip leader is kicked mid-hand leaves waitingForRebuy false", () => {
+    for (let seed = 1; seed < 200; seed++) {
+      const { store, code, ids } = started(3, seed);
+      shoveOut(store, code);
+      store.nextHand(code);
+      const first = store.getRoom(code)!;
+      if (!first.waitingForRebuy || first.rebuyable.length !== 2) continue;
+      const [rebuyer, spectator] = first.rebuyable as [string, string];
+      expect(store.rebuy(code, rebuyer)).toEqual({ dealt: true });
+      shoveOut(store, code);
+      const hand2 = store.getRoom(code)!.hand!.hand;
+      // The chip leader wins every chip from the rebuyer.
+      const winner = hand2.players.find((p) => p.stack === 400);
+      if (!winner || winner.id === rebuyer) continue;
+      // The spectator's rebuy waits for the hand to be settled; the chip leader is kicked before then.
+      expect(store.rebuy(code, spectator)).toEqual({ dealt: false });
+      expect(store.kickPlayer(code, winner.id).gameOver).toBeNull();
+      const outcome = store.nextHand(code);
+      expect(outcome.gameOver).not.toBeNull();
+      expect(outcome.gameOver!.winner).toBe(spectator);
+      const room = store.getRoom(code)!;
+      expect(room.phase).toBe("over");
+      expect(room.waitingForRebuy).toBe(false);
+      const left = ids.filter((id) => id !== winner.id);
+      expect(tableView(room, everyone(left))!.waitingForRebuy).toBe(false);
+      return;
+    }
+    throw new Error("no seed found");
+  });
+});
