@@ -2,6 +2,7 @@
 // browser). The page decides nothing about the game: it formats what the server says.
 import type { CardView, HandCategory, HandResultView, PotView, TablePlayerView, TableView } from "@clubhouse/server/protocol";
 import type { FxKeys } from "../lib/liveFx";
+import { RUN_OUT_FX_KEY } from "./runOut";
 
 /** "1:05" for 65 seconds; rounds up so a countdown reads 0:00 only when time is truly up. */
 export function formatClock(ms: number): string {
@@ -309,10 +310,11 @@ export function winTimeline(t: WinTimings): { readonly lift: number; readonly ba
 /**
  * When the moment can start, in ms: after the showdown hands that flip live have all flipped (they flip
  * one after another, `gap` apart, each taking `flip`), and after the last bets have slid in (`sweep`).
+ * In an all-in run-out (CLB-118) the showdown itself waits `after` ms, until the river's flip has finished.
  */
-export function winStart(liveFlips: number, flip: number, gap: number, sweep: number): number {
+export function winStart(liveFlips: number, flip: number, gap: number, sweep: number, after = 0): number {
   const flips = liveFlips > 0 ? (liveFlips - 1) * gap + flip : 0;
-  return Math.max(flips, sweep);
+  return Math.max(after + flips, sweep);
 }
 
 /** What a winner's chips box shows while the pot is still flying to it: their stack before this hand's winnings. */
@@ -479,7 +481,8 @@ export function sidePotLine(pots: readonly PotView[]): string | null {
 export type SeatCards =
   | { readonly kind: "backs" }
   | { readonly kind: "empty" }
-  | { readonly kind: "faceUp"; readonly hole: readonly CardView[]; readonly handName: string };
+  /** `handName` is null for cards shown during an all-in run-out (CLB-118): the hand is named only by the result. */
+  | { readonly kind: "faceUp"; readonly hole: readonly CardView[]; readonly handName: string | null };
 
 export interface SeatDisplay {
   readonly cards: SeatCards;
@@ -495,14 +498,18 @@ export interface SeatDisplay {
 
 /**
  * How one seat looks, from the table view and the hand result (if it is this hand's). Face-up cards come
- * only from the result's revealed hands, which the server sends to the table only at showdown.
+ * only from the result's revealed hands, which the server sends to the table only at showdown, or from
+ * the hands of an all-in run-out (`runOutHole`, CLB-118), which it sends when the run-out starts. Face-up
+ * cards are never covered by the seat's ALL IN banner.
  */
-export function seatDisplay(player: TablePlayerView, view: SeatContext, display: ResultDisplay | null): SeatDisplay {
+export function seatDisplay(player: TablePlayerView, view: SeatContext, display: ResultDisplay | null, runOutHole: readonly CardView[] | null = null): SeatDisplay {
   const status = statusText(player, view);
   const shown = display?.endedBy === "showdown" ? display.hands.find((h) => h.playerId === player.id) : undefined;
   const cards: SeatCards = shown
     ? { kind: "faceUp", hole: shown.hole, handName: shown.category.toUpperCase() }
-    : player.status === "folded" || status === "Out" || status === "Kicked"
+    : runOutHole !== null
+      ? { kind: "faceUp", hole: runOutHole, handName: null }
+      : player.status === "folded" || status === "Out" || status === "Kicked"
       ? { kind: "empty" }
       : { kind: "backs" };
   const chips: SeatDisplay["chips"] =
@@ -511,7 +518,7 @@ export function seatDisplay(player: TablePlayerView, view: SeatContext, display:
       : status === "Out" || status === "Kicked"
         ? { kind: "label", text: status }
         : { kind: "amount", amount: player.stack };
-  return { cards, allInBanner: status === "All-in", chips, muted: seatFolded(player, view), out: status === "Out" };
+  return { cards, allInBanner: status === "All-in" && cards.kind !== "faceUp", chips, muted: seatFolded(player, view), out: status === "Out" };
 }
 
 /** The live-effects key of a seat's bet pill (CLB-110): a new amount on this street is a new pill to pop. */
@@ -535,6 +542,12 @@ export function tableFxKeys(view: TableView, result: HandResultView | null, from
     if (seatDisplay(player, view, null).cards.kind === "backs") keys.push(`deal:${player.id}:0`, `deal:${player.id}:1`);
   }
   view.board.forEach((_, i) => keys.push(`board:${i}`));
+  // An all-in run-out (CLB-118): the hands still in flip face up as it starts, under the same keys as the
+  // showdown's, so they don't flip again when the result comes.
+  if (view.runOut !== null) {
+    keys.push(RUN_OUT_FX_KEY);
+    for (const hand of view.runOut.hands) keys.push(`show:${hand.playerId}`);
+  }
   if (result && result.handNumber === view.handNumber && result.endedBy === "showdown") {
     for (const hand of result.revealed) keys.push(`show:${hand.playerId}`);
   }

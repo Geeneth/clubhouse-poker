@@ -9,6 +9,7 @@
   import { DEFAULT_SOUND } from "../lib/soundSettings";
   import { initialFx, liveIndex, type FxState } from "../lib/liveFx";
   import type { Sweep } from "./betFx";
+  import { RUN_OUT_FX_KEY, runOutDims, runOutFor, runOutHole, runOutWait, type RunOutState } from "./runOut";
   import { CONFIRM_MS, END_NIGHT, pauseLabel, sameTarget, seatOpens, seatStillThere, stillValid, tap, toggleSeat, type Armed, type OpenSeat } from "./hostControls";
   import {
     betFxKey,
@@ -53,6 +54,7 @@
     clock,
     fx = initialFx,
     sweep = null,
+    runOut = null,
     connected,
     hostError = null,
     onPause = () => {},
@@ -70,6 +72,8 @@
     fx?: FxState;
     /** The bets sliding to the pot at the end of the last betting round seen live (CLB-110). */
     sweep?: Sweep | null;
+    /** This hand's all-in run-out as last seen (CLB-118), kept through the river. */
+    runOut?: RunOutState | null;
     connected: boolean;
     hostError?: string | null;
     onPause?: () => void;
@@ -219,6 +223,16 @@
 
   const display = $derived(result && result.handNumber === view.handNumber ? resultDisplay(result, names) : null);
 
+  // The all-in run-out (CLB-118): the ALL IN banner slams in above the board, the seats no longer in the
+  // hand dim, the hands still in are face up, and each new board card shakes, lifts and flips slowly.
+  // The banner slam and the dimming play only for a run-out seen start live; a reload shows them at once.
+  // No odds or percentages: the TV only shows the cards the server sent.
+  const runOutNow = $derived(runOutFor(runOut, view.handNumber));
+  const runOutLive = $derived(runOutNow !== null && fxAt(RUN_OUT_FX_KEY) !== null);
+  const runOutTimings = () => ({ card: cssMs("--fx-runout-card", 1000), flip: cssMs("--fx-runout-flip", 700), gap: cssMs("--fx-runout-gap", 150) });
+  /** In a run-out, how long the showdown waits after the result for the river's flip to finish. */
+  const riverWait = $derived(runOutNow === null ? 0 : runOutWait(fxAt(`board:${view.board.length - 1}`), runOutTimings()));
+
   // The winner moment (CLB-112), all from the server's result: the winning five lift and every other
   // shown card dims, the gold banner pops in, then a gold pill per winner flies from the pot to their
   // seat, whose chips box flashes a gold ring as it lands. A result seen live plays it in that order;
@@ -229,8 +243,9 @@
   /** When each step starts (ms after the result came), from brand.css's lengths; null when it doesn't play. */
   const timeline = $derived.by(() => {
     if (!winLive || result === null) return null;
-    const liveFlips = result.revealed.filter((r) => fxAt(`show:${r.playerId}`) !== null).length;
-    const start = winStart(liveFlips, cssMs("--fx-card", 400), cssMs("--fx-fast", 250), sweepMs());
+    // Hands already face up from a run-out don't flip again at the showdown.
+    const liveFlips = result.revealed.filter((r) => fxAt(`show:${r.playerId}`) !== null && runOutHole(runOutNow, r.playerId) === null).length;
+    const start = winStart(liveFlips, cssMs("--fx-card", 400), cssMs("--fx-fast", 250), sweepMs(), riverWait);
     return winTimeline({ start, lift: cssMs("--fx-win-lift", 300), banner: cssMs("--fx-win-banner", 400), fly: cssMs("--fx-win-fly", 700), ring: cssMs("--fx-win-ring", 500) });
   });
   /** The hand whose pot pills have landed. Until then the winners' chips boxes show their stacks before the win. */
@@ -335,6 +350,9 @@
           Waiting for a rebuy, or for the host to end the night
         </div>
       {/if}
+      {#if runOutNow}
+        <div class="banner run-out-banner" class:fx-slam={runOutLive} data-testid="run-out-banner">ALL IN</div>
+      {/if}
       <ol class="board" data-testid="board" aria-label="Community cards">
         {#each view.board as card, i (`${view.handNumber}:${i}`)}
           {@const at = fxAt(`board:${i}`)}
@@ -342,7 +360,8 @@
           <li
             class="card fx-flip"
             class:red={cardIsRed(card)}
-            class:fx-drop-flip={at !== null}
+            class:fx-drop-flip={at !== null && runOutNow === null}
+            class:fx-runout-card={at !== null && runOutNow !== null}
             class:win-lift={win === "lift"}
             class:win-dim={win === "dim"}
             class:win-fx={win !== null && winLive}
@@ -463,7 +482,7 @@
       {@const slot = slots[i]!}
       {@const turn = view.toAct === player.id}
       {@const status = statusText(player, view)}
-      {@const seat = seatDisplay(player, view, display)}
+      {@const seat = seatDisplay(player, view, display, runOutHole(runOutNow, player.id))}
       <button
         type="button"
         class="seat"
@@ -471,6 +490,8 @@
         class:muted={seat.muted}
         class:out={seat.out}
         class:selected={openSeat === player.id}
+        class:run-out-dim={runOutDims(runOutNow, player.id)}
+        class:fx-dim={runOutLive}
         style="left: {px(slot.x)}; top: {px(slot.y)}"
         aria-label={seatOptionsLabel(player.nickname, player.kicked)}
         aria-describedby="seat-info-{i}"
@@ -487,6 +508,7 @@
         data-connected={player.connected}
         data-kicked={player.kicked}
         data-cards={seat.cards.kind}
+        data-run-out-dim={runOutDims(runOutNow, player.id)}
       >
         <span class="seat-cards">
           <!-- A new hand gets new cards, so each hand's effects play from the start (CLB-109). -->
@@ -511,7 +533,10 @@
                 <span class="fx-face fx-back back-face" aria-hidden="true"><img src="/logo.png" alt="" /></span>
               </span>
             {/each}
-            <span class="cards-banner hand-banner" data-testid="seat-hand-name">{seat.cards.handName}</span>
+            {#if seat.cards.handName !== null}
+              <!-- In a run-out the hand's name comes with the showdown, once the river has flipped. -->
+              <span class="cards-banner hand-banner" class:fx-late={winLive && runOutNow !== null} data-testid="seat-hand-name">{seat.cards.handName}</span>
+            {/if}
           {:else if seat.cards.kind === "empty"}
             <span class="hole empty" data-testid="seat-empty-card"></span>
             <span class="hole empty" data-testid="seat-empty-card"></span>
@@ -750,6 +775,18 @@
     color: var(--bg);
     font-size: calc(56 * var(--s));
   }
+  /* The all-in run-out's banner (CLB-118), just above the board. */
+  .run-out-banner {
+    top: calc(-44 * var(--s));
+    background: var(--pink);
+    color: #1a0b22;
+    font-size: calc(34 * var(--s));
+    font-weight: 900;
+    letter-spacing: 0.18em;
+    line-height: 1;
+    padding: calc(4 * var(--s)) calc(28 * var(--s));
+    box-shadow: 0 0 calc(32 * var(--s)) rgb(255 102 196 / 55%);
+  }
   .waiting {
     background: var(--bg-raised);
     border: calc(2 * var(--s)) solid var(--pink);
@@ -931,6 +968,13 @@
   }
   .seat.out {
     opacity: 0.4;
+  }
+  /* During an all-in run-out (CLB-118) the seats no longer in the hand dim; seen live, they fade down. */
+  .seat.run-out-dim {
+    opacity: 0.3;
+  }
+  .seat.run-out-dim.fx-dim {
+    transition: opacity var(--fx-allin-banner) ease-out;
   }
   .seat-cards {
     position: relative;

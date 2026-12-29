@@ -14,14 +14,16 @@
 //                              a hit on each flip                   big    ("drumroll", "hit")
 //   Blinds go up               single bell                          soft   ("bell")
 //
-// The all-in run-out sounds exist but nothing asks for them yet: CLB-113 wires them to the run-out.
+// The all-in run-out (CLB-118): a drum roll as the run-out starts and after each street while more are
+// to come, the board cards' snaps as they turn over, and a hit as each street's slow flip lands.
 //
 // Like the effects, only what is seen live makes a sound: what the screen shows when it opens or comes
 // back (a reload's snapshot) is silent, because the live-effects tracker and the bets tracker both
 // treat it as the baseline.
-import type { TableView } from "@clubhouse/server/protocol";
+import { RUN_OUT_STREET_MS, type TableView } from "@clubhouse/server/protocol";
 import type { FxState } from "../lib/liveFx";
 import { winStart } from "./gameState";
+import { RUN_OUT_FX_KEY, runOutWait } from "./runOut";
 
 export type SoundName = "deal" | "flip" | "chips" | "check" | "clatter" | "tick" | "win" | "bell" | "drumroll" | "hit";
 
@@ -43,6 +45,8 @@ export const SOUND_LEVEL: Readonly<Record<SoundName, "soft" | "big">> = {
 export interface SoundCue {
   readonly sound: SoundName;
   readonly delayMs: number;
+  /** How long it lasts, for sounds that can be stretched (the drum roll); otherwise its own length. */
+  readonly durationMs?: number;
 }
 
 /** Effect lengths in ms, from brand.css (all 0 under reduced motion, so sounds then play at once). */
@@ -59,6 +63,12 @@ export interface SoundTimings {
   readonly sweep: number;
   /** --fx-win-lift: the winning five lifting, just before the gold banner. */
   readonly winLift: number;
+  /** --fx-runout-card: an all-in run-out board card's whole effect (shake, lift, slow flip). */
+  readonly runOutCard: number;
+  /** --fx-runout-flip: the slow flip at the end of it. */
+  readonly runOutFlip: number;
+  /** --fx-runout-gap: between the flop's cards in a run-out. */
+  readonly runOutGap: number;
 }
 
 /** The keys that became live with this message (they get their effect, so they get their sound), with their place in their batch. */
@@ -81,12 +91,21 @@ export interface SoundInput {
   readonly live: ReadonlyMap<string, number>;
   /** True if this message started bets sliding to the pot. */
   readonly sweepStarted: boolean;
+  /** True if this hand is in an all-in run-out (CLB-118), including its river, which comes without `runOut`. */
+  readonly runOut?: boolean;
+  /**
+   * In a run-out, the river's place in the batch of board cards it arrived with (liveIndex of its key), or
+   * null if it hasn't arrived live. The result comes just after the river, so the winner waits for its flip.
+   */
+  readonly runOutRiver?: number | null;
   readonly timings: SoundTimings;
 }
 
 /** The sounds one server message asks for, in the order they play. */
 export function soundCues(input: SoundInput): SoundCue[] {
   const { prev, next, live, sweepStarted, timings: t } = input;
+  const runOut = input.runOut === true;
+  const runOutT = { card: t.runOutCard, flip: t.runOutFlip, gap: t.runOutGap };
   const cues: SoundCue[] = [];
   const sameHand = prev !== null && next !== null && prev.handNumber === next.handNumber;
 
@@ -106,6 +125,8 @@ export function soundCues(input: SoundInput): SoundCue[] {
   }
 
   let liveFlips = 0;
+  /** The last board card's place in its batch, in a run-out (for the hit and the winner's wait). */
+  let lastBoard: number | null = null;
   for (const [key, index] of live) {
     const parts = key.split(":");
     switch (parts[0]) {
@@ -114,8 +135,14 @@ export function soundCues(input: SoundInput): SoundCue[] {
         cues.push({ sound: "deal", delayMs: index * t.dealGap + t.card });
         break;
       case "board":
-        // The card drops for one --fx-card, then flips: the snap comes as it turns over.
-        cues.push({ sound: "flip", delayMs: index * t.flopGap + t.card });
+        if (runOut) {
+          // A run-out card shakes and lifts, then flips slowly: the snap comes as it starts to turn over.
+          cues.push({ sound: "flip", delayMs: index * t.runOutGap + (t.runOutCard - t.runOutFlip) });
+          lastBoard = Math.max(lastBoard ?? 0, index);
+        } else {
+          // The card drops for one --fx-card, then flips: the snap comes as it turns over.
+          cues.push({ sound: "flip", delayMs: index * t.flopGap + t.card });
+        }
         break;
       case "show":
         liveFlips++;
@@ -129,12 +156,21 @@ export function soundCues(input: SoundInput): SoundCue[] {
     }
   }
 
+  // The all-in run-out: a hit as the street's last card lands face up, and a drum roll under the pause
+  // while more streets are to come (from the run-out's start, or from each street).
+  if (runOut && lastBoard !== null) cues.push({ sound: "hit", delayMs: runOutWait(lastBoard, runOutT) });
+  if (runOut && next !== null && next.runOut !== null && (live.has(RUN_OUT_FX_KEY) || lastBoard !== null)) {
+    cues.push({ sound: "drumroll", delayMs: 0, durationMs: RUN_OUT_STREET_MS });
+  }
+
   // Bets to the pot: the clatter comes as the pills land on it.
   if (sweepStarted) cues.push({ sound: "clatter", delayMs: t.sweep });
 
   // Winner: the chime comes with the gold banner, after the showdown flips and the last bets have slid in.
   if (live.has("win")) {
-    cues.push({ sound: "win", delayMs: winStart(liveFlips, t.card, t.fast, t.sweep) + t.winLift });
+    // In a run-out it waits for the river's flip, which comes with the result.
+    const after = runOut ? runOutWait(input.runOutRiver ?? null, runOutT) : 0;
+    cues.push({ sound: "win", delayMs: winStart(liveFlips, t.card, t.fast, t.sweep, after) + t.winLift });
   }
   return cues;
 }
