@@ -5,6 +5,8 @@
   import FitText from "../lib/FitText.svelte";
   import type { HandResultView, TableView } from "@clubhouse/server/protocol";
   import type { ServerClock } from "../lib/clock";
+  import type { SoundSettings } from "../lib/audio";
+  import { DEFAULT_SOUND } from "../lib/soundSettings";
   import { initialFx, liveIndex, type FxState } from "../lib/liveFx";
   import type { Sweep } from "./betFx";
   import { CONFIRM_MS, END_NIGHT, pauseLabel, sameTarget, seatOpens, seatStillThere, stillValid, tap, toggleSeat, type Armed, type OpenSeat } from "./hostControls";
@@ -57,6 +59,8 @@
     onResume = () => {},
     onKick = () => {},
     onEndNight = () => {},
+    sound = DEFAULT_SOUND,
+    onSound = () => {},
   }: {
     view: TableView;
     result?: HandResultView | null;
@@ -72,7 +76,11 @@
     onResume?: () => void;
     onKick?: (playerId: string) => void;
     onEndNight?: () => void;
+    /** The TV's mute and volume (CLB-114). */
+    sound?: SoundSettings;
+    onSound?: (settings: SoundSettings) => void;
   } = $props();
+  const soundOff = $derived(sound.muted || sound.volume === 0);
 
   // End night needs a second tap on the same button; the first tap only arms it.
   let armed = $state<Armed>(null);
@@ -259,6 +267,38 @@
       {:else}
         <button type="button" class="hc-btn" data-testid="end-night" onclick={() => press(END_NIGHT)} disabled={!connected}>End night</button>
       {/if}
+      <!-- Sound on the TV (CLB-114): mute and volume, remembered on this TV. -->
+      <span class="sound-controls" data-testid="sound-controls">
+        <button
+          type="button"
+          class="hc-btn sound-btn"
+          data-testid="sound-mute"
+          data-muted={sound.muted}
+          aria-label={sound.muted ? "Unmute sound" : "Mute sound"}
+          aria-pressed={sound.muted}
+          onclick={() => onSound({ ...sound, muted: !sound.muted })}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path class="speaker" d="M3 9h4l5-4v14l-5-4H3z" />
+            {#if soundOff}
+              <path d="M16 9l6 6M22 9l-6 6" />
+            {:else}
+              <path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" />
+            {/if}
+          </svg>
+        </button>
+        <input
+          type="range"
+          class="sound-volume"
+          data-testid="sound-volume"
+          min="0"
+          max="100"
+          step="5"
+          aria-label="Volume"
+          value={Math.round(sound.volume * 100)}
+          oninput={(e) => onSound({ ...sound, volume: Number(e.currentTarget.value) / 100 })}
+        />
+      </span>
     </div>
     <div class="bar-side bar-right">
       <span class="bar-item" data-testid="hand-number">Hand {view.handNumber}</span>
@@ -599,6 +639,37 @@
     display: flex;
     align-items: center;
     gap: calc(16 * var(--s));
+  }
+  .sound-controls {
+    display: flex;
+    align-items: center;
+    gap: calc(10 * var(--s));
+  }
+  .sound-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: calc(4 * var(--s)) calc(10 * var(--s));
+  }
+  .sound-btn svg {
+    width: calc(24 * var(--s));
+    height: calc(24 * var(--s));
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .sound-btn .speaker {
+    fill: currentColor;
+  }
+  .sound-btn[data-muted="true"] {
+    color: var(--muted);
+  }
+  .sound-volume {
+    width: calc(140 * var(--s));
+    accent-color: var(--pink);
+    cursor: pointer;
   }
   .bar-right {
     gap: calc(32 * var(--s));
