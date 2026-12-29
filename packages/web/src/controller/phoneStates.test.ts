@@ -47,6 +47,7 @@ function view(
       paused: false,
       pausedTurnMsLeft: null,
       pausedBlindMsLeft: null,
+      runOut: null,
     },
   };
 }

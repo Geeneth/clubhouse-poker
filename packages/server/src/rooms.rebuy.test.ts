@@ -26,11 +26,16 @@ function started(n: number, seed: number, stack = 100) {
   return { store, code, ids };
 }
 
-/** Everyone still able to act goes all-in (or calls one) until the hand is over. */
+/** Reveal the rest of an all-in run-out (CLB-117), as the server's timer does street by street. */
+const finishRunOut = (store: RoomStore, code: string): void => {
+  while (store.advanceRunOut(code)?.done === false);
+};
+
+/** Everyone still able to act goes all-in (or calls one) until the hand is over and its board run out. */
 function shoveOut(store: RoomStore, code: string): void {
   for (let guard = 0; guard < 100; guard++) {
     const live = store.getRoom(code)!.hand!;
-    if (live.result !== null) return;
+    if (live.result !== null) return finishRunOut(store, code);
     const h = live.hand;
     const actor = h.players.find((p) => p.seat === h.toAct)!;
     const types = legalActions(h).map((a) => a.type);

@@ -40,11 +40,16 @@ function pick(legal: readonly LegalAction[], rand: (n: number) => number): Actio
   }
 }
 
-/** Play the room's current hand to the end with random legal actions. */
+/** Reveal the rest of an all-in run-out (CLB-117), as the server's timer does street by street. */
+const finishRunOut = (store: RoomStore, code: string): void => {
+  while (store.advanceRunOut(code)?.done === false);
+};
+
+/** Play the room's current hand to the end with random legal actions, and run out its board. */
 function playOut(store: RoomStore, code: string, rand: (n: number) => number): void {
   for (let guard = 0; guard < 1000; guard++) {
     const live = store.getRoom(code)!.hand!;
-    if (live.result !== null) return;
+    if (live.result !== null) return finishRunOut(store, code);
     const h = live.hand;
     const actor = h.players.find((p) => p.seat === h.toAct)!;
     const r = store.act(code, actor.id, pick(legalActions(h), rand));
