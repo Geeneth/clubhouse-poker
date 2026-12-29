@@ -36,6 +36,22 @@ function tablePlayer(
   tableStack: number,
   connected: ReadonlySet<string>,
 ): TablePlayerView {
+  // While the night waits for a rebuy (CLB-120), the finished hand is already applied to the table and
+  // rebuys go straight onto it: the table holds everyone's current stack. A player who rebought has
+  // chips again, so they are no longer out (busted earlier) or all-in for nothing (busted in that hand).
+  if (room.waitingForRebuy) {
+    const rebought = tableStack > 0 && (!inHand || inHand.stack === 0);
+    return {
+      id,
+      nickname: nicknameOf(room, id),
+      seat,
+      stack: tableStack,
+      bet: inHand ? inHand.bet : 0,
+      status: rebought ? "active" : inHand ? inHand.status : "out",
+      connected: connected.has(id),
+      kicked: room.pendingKicks.includes(id),
+    };
+  }
   return {
     id,
     nickname: nicknameOf(room, id),
