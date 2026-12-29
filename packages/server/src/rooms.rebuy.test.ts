@@ -410,3 +410,26 @@ describe("a finished night never waits for a rebuy (CLB-123)", () => {
     throw new Error("no seed found");
   });
 });
+
+describe("a finished night has no pending rebuys (CLB-125)", () => {
+  test("the host ending the night mid-hand drops a rebuy sent during that hand", () => {
+    const { store, code, ids, out } = afterFirstHandBusts(3, 1);
+    const busted = out[0]!;
+    expect(store.nextHand(code).gameOver).toBeNull();
+    const hand2 = store.getRoom(code)!;
+    expect(hand2.hand!.result).toBeNull();
+
+    // The rebuy is sent during hand 2, so it waits for that hand to be settled.
+    expect(store.rebuy(code, busted)).toEqual({ dealt: false });
+    expect(store.getRoom(code)!.pendingRebuys).toEqual([busted]);
+
+    const over = store.endNight(code);
+    expect(over.reason).toBe("hostEnded");
+    const room = store.getRoom(code)!;
+    expect(room.phase).toBe("over");
+    expect(room.pendingRebuys).toEqual([]);
+    // What a reconnecting phone is sent: no pending rebuy once the night is over.
+    expect(playerView(room, busted, everyone(ids))!.rebuyPending).toBe(false);
+    for (const id of ids) expect(playerView(room, id, everyone(ids))!.rebuyPending).toBe(false);
+  });
+});
