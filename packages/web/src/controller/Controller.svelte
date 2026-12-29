@@ -23,6 +23,7 @@
     standingsFor,
   } from "./handState";
   import { GameConnection } from "../lib/connection";
+  import { safeStorage } from "../lib/safeStorage";
   import { initialFx, trackFx } from "../lib/liveFx";
   import { SCREEN_TITLES } from "../screens";
   import {
@@ -39,12 +40,14 @@
     typed,
   } from "./joinState";
 
+  // Blocked or full storage fails quietly instead of breaking the page (CLB-121).
+  const storage = safeStorage();
   // A phone is a player: its connection keeps the player token.
   let connection = new GameConnection({ role: "player" });
   let status = $state(connection.state);
   let stopped = $state(connection.stopped);
   let view = $state(
-    initialState(connection.roomCode !== null, codeFromSearch(globalThis.location.search), loadMemory(globalThis.localStorage)),
+    initialState(connection.roomCode !== null, codeFromSearch(globalThis.location.search), loadMemory(storage)),
   );
 
   // The in-hand screen: the latest playerView and what to show from it.
@@ -76,7 +79,7 @@
       }),
       conn.onMessage((message) => {
         if (message.type === "joined") {
-          saveMemory(globalThis.localStorage, { code: message.roomCode, nickname: message.nickname });
+          saveMemory(storage, { code: message.roomCode, nickname: message.nickname });
         }
         if (message.type === "error" || message.type === "joined") pendingJoin = null;
         if (message.type === "playerView") {

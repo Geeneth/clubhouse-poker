@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import Brand from "../lib/Brand.svelte";
   import { GameConnection, clearSession } from "../lib/connection";
+  import { safeStorage } from "../lib/safeStorage";
   import { ServerClock } from "../lib/clock";
   import { initialFx, trackFx } from "../lib/liveFx";
   import { initialBetFx, trackBets } from "./betFx";
@@ -110,7 +111,7 @@
   }
   function newNight() {
     const code = view.roomCode ?? connection.roomCode;
-    if (code) clearSession(localStorage, "host", code);
+    if (code) clearSession(safeStorage(), "host", code);
     location.reload();
   }
   const live = $derived(status === "connected");
