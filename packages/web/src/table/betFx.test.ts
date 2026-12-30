@@ -63,6 +63,26 @@ describe("bets sliding to the pot", () => {
     expect(feed([flop], reconnected).sweep).toBeNull();
   });
 
+  test("an all-in run-out starting sweeps the street's bets, and its later streets sweep nothing more (CLB-131)", () => {
+    // Heads-up: b is all in for 1,000 and a calls. The server sweeps the bets into the pot and starts the
+    // run-out on the same street, before any board card comes.
+    const hands = { hands: [{ playerId: "a", hole: [] }, { playerId: "b", hole: [] }] };
+    const facing = view({ toAct: "a", currentBet: 1000, players: [player("a", { bet: 20, stack: 980 }), player("b", { bet: 1000, stack: 0, status: "allIn" })] });
+    const allIn = [player("a", { stack: 0, status: "allIn" }), player("b", { stack: 0, status: "allIn" })];
+    const start = view({ toAct: null, currentBet: 0, pot: 2000, pots: [{ amount: 2000, eligible: ["a", "b"] }], players: allIn, runOut: hands });
+    const s = feed([facing, start]);
+    expect(s.sweep).toEqual({
+      id: 1,
+      hand: 1,
+      pills: [{ playerId: "a", amount: 20 }, { playerId: "b", amount: 1000 }],
+      held: { total: 1020, pots: [] },
+    });
+    const flopOut = view({ ...start, street: "flop", runOut: hands });
+    expect(feed([flopOut], s).sweep).toBe(s.sweep);
+    // A run-out view after a reconnect is only the baseline.
+    expect(feed([start], { prev: null, sweep: null }).sweep).toBeNull();
+  });
+
   test("with side pots, the held pot is the one shown before the round ended", () => {
     // c is all-in for 50 on the flop; a and b bet 200 each. Before the turn: main 150 (from 50 each) and side 300.
     const pots = [{ amount: 60, eligible: ["a", "b", "c"] }];

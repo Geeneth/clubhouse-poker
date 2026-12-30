@@ -320,6 +320,17 @@ describe("the all-in run-out (CLB-118)", () => {
     return { start, flop, turn, river, win };
   }
 
+  test("bets swept as a run-out starts clatter to the pot, once (CLB-131)", () => {
+    // b is all in for 1,000 preflop and a calls: the server sweeps the bets and starts the run-out.
+    const t = table();
+    t.send(tv(view({ toAct: "a", currentBet: 1000, players: [player("a", { bet: 20, stack: 980 }), player("b", { bet: 1000, stack: 0, status: "allIn" }), player("c", { status: "folded" })] })));
+    const start = t.send(tv(view({ ...allIn, pot: 2000, runOut: { hands } })));
+    expect(names(start)).toEqual(expect.arrayContaining(["call", "drumroll", "clatter"]));
+    expect(start.filter((c) => c.sound === "clatter")).toEqual([{ sound: "clatter", delayMs: 600 }]);
+    const flop = t.send(tv(view({ ...allIn, pot: 2000, street: "flop", board: board5.slice(0, 3), runOut: { hands } })));
+    expect(names(flop)).not.toContain("clatter");
+  });
+
   test("a drum roll under each pause while more streets are to come", () => {
     const { start, flop, turn, river } = runOut();
     expect(start.filter((c) => c.sound === "drumroll")).toEqual([{ sound: "drumroll", delayMs: 0, durationMs: 1500 }]);

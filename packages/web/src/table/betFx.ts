@@ -1,5 +1,5 @@
-// Bets sliding to the pot (CLB-110). When a betting round ends (the street moves on, or the hand is
-// over), the bet pills that were on the table slide into the pot. Pure: the table page feeds it every
+// Bets sliding to the pot (CLB-110). When a betting round ends (the street moves on, an all-in run-out
+// starts, or the hand is over), the bet pills that were on the table slide into the pot. Pure: the table page feeds it every
 // server message and the table view after it, and reads back the sweep to play, if any.
 //
 // Like the card effects (lib/liveFx.ts), only changes seen live play: after a `reconnected`, the
@@ -37,6 +37,9 @@ const STREETS = ["preflop", "flop", "turn", "river"] as const;
 function roundEnded(prev: TableView, next: TableView): boolean {
   if (prev.handNumber !== next.handNumber) return false;
   if (STREETS.indexOf(next.street) > STREETS.indexOf(prev.street)) return true;
+  // An all-in run-out starting (CLB-131): the server sweeps the street's bets into the pot on the same
+  // street, before any board card comes. Its later streets find no bets left, so they sweep nothing.
+  if (prev.runOut === null && next.runOut !== null) return true;
   return prev.stage === "betting" && next.stage === "complete";
 }
 
