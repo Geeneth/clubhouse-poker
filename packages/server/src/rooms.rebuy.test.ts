@@ -202,3 +202,78 @@ describe("game over with rebuys (CLB-62)", () => {
     expect(store.getRoom(code)!.rebuys).toEqual([]);
   });
 });
+
+/**
+ * Play all-in hands, taking each rebuy as it comes, until the night waits for a rebuy with one player
+ * holding every chip and `rebuyableLeft` busted players still able to rebuy (the rest already rebought).
+ */
+function waitingWithLeader(rebuyableLeft: number) {
+  for (let seed = 1; seed < 500; seed++) {
+    const g = started(3, seed);
+    for (let guard = 0; guard < 50; guard++) {
+      const r = g.store.getRoom(g.code)!;
+      if (r.phase !== "playing") break;
+      if (r.waitingForRebuy) {
+        if (r.rebuyable.length === rebuyableLeft && r.busted.length === 2) {
+          const leader = r.table!.seats.find((s) => s !== null && s.stack > 0)!.id;
+          return { ...g, leader, rebuyable: [...r.rebuyable] };
+        }
+        g.store.rebuy(g.code, r.rebuyable[0]!);
+        continue;
+      }
+      shoveOut(g.store, g.code);
+      g.store.nextHand(g.code);
+    }
+  }
+  throw new Error("no seed found");
+}
+
+describe("the chip leader is kicked while the night waits for a rebuy (CLB-119)", () => {
+  test("the last rebuy left ends the night with the rebuyer as the winner", () => {
+    const { store, code, ids, leader, rebuyable } = waitingWithLeader(1);
+    const bob = rebuyable[0]!;
+    const alice = ids.find((id) => id !== leader && id !== bob)!;
+    const rebuysBefore = store.getRoom(code)!.rebuys;
+    expect(rebuysBefore).toContain(alice);
+    expect(rebuysBefore).not.toContain(bob);
+
+    expect(store.kickPlayer(code, leader).gameOver).toBeNull();
+    const kicked = store.getRoom(code)!;
+    expect(kicked.phase).toBe("playing");
+    expect(kicked.waitingForRebuy).toBe(true);
+    expect(kicked.rebuyable).toEqual([bob]);
+
+    const outcome = store.rebuy(code, bob);
+    expect(outcome.dealt).toBe(false);
+    expect(outcome.gameOver).toBeDefined();
+    expect(outcome.gameOver!.reason).toBe("winner");
+    expect(outcome.gameOver!.winner).toBe(bob);
+    const over = store.getRoom(code)!;
+    expect(over.phase).toBe("over");
+    expect(over.gameOver).toEqual(outcome.gameOver);
+    expect(over.waitingForRebuy).toBe(false);
+    expect(over.turn).toBeNull();
+    // Bob is first with his rebuy; the kicked leader's chips left with them.
+    expect(outcome.gameOver!.standings[0]).toMatchObject({ playerId: bob, chips: 100 });
+    expect(outcome.gameOver!.standings.find((s) => s.playerId === leader)!.chips).toBe(300 + 100 * rebuysBefore.length);
+    expectRoomError(() => store.rebuy(code, bob), "GAME_OVER");
+    expectRoomError(() => store.nextHand(code), "GAME_OVER");
+  });
+
+  test("with two rebuys left, the first keeps the night waiting and the second deals the next hand", () => {
+    const { store, code, leader, rebuyable } = waitingWithLeader(2);
+    store.kickPlayer(code, leader);
+    const [first, second] = rebuyable as [string, string];
+
+    expect(store.rebuy(code, first)).toEqual({ dealt: false });
+    const waiting = store.getRoom(code)!;
+    expect(waiting.phase).toBe("playing");
+    expect(waiting.waitingForRebuy).toBe(true);
+    expect(waiting.rebuyable).toEqual([second]);
+
+    expect(store.rebuy(code, second)).toEqual({ dealt: true });
+    const dealt = store.getRoom(code)!;
+    expect(dealt.waitingForRebuy).toBe(false);
+    expect(dealt.hand!.hand.players.map((p) => p.id).sort()).toEqual([first, second].sort());
+  });
+});

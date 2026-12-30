@@ -131,6 +131,12 @@ export interface RebuyOutcome {
    * rebuy). False if it is waiting for the current hand to finish: it applies before the next hand.
    */
   readonly dealt: boolean;
+  /**
+   * Set only when this rebuy ended the night (CLB-119): it was the last rebuy anyone could take and
+   * the player who rebought now holds every chip on the table (the chip leader was kicked while the
+   * night waited), so one player holds all the chips and nobody can rebuy (invariant 19).
+   */
+  readonly gameOver?: GameOver;
 }
 
 /**
@@ -754,7 +760,8 @@ export class RoomStore {
    * A busted player rebuys once, for the starting stack (CLB-62, invariant 18). The engine decides
    * whether they may. If a hand is on (or just finished and not yet settled), the rebuy is accepted
    * and applied when that hand is settled, so they are dealt in from the next hand. If the night is
-   * waiting for a rebuy, it is applied now and the next hand is dealt. Throws REBUY_NOT_ALLOWED if the
+   * waiting for a rebuy, it is applied now and the next hand is dealt, or, if the rebuyer now holds
+   * every chip and nobody else can rebuy, the night ends with them as the winner. Throws REBUY_NOT_ALLOWED if the
    * player isn't busted, has already rebought or already has a rebuy waiting. The caller must have
    * identified the player from their own connection.
    */
@@ -782,7 +789,16 @@ export class RoomStore {
       return { dealt: false };
     }
     this.applyRebuy(room, playerId);
-    if (nightStatus(room.table, room.rebuys).kind !== "playing") return { dealt: false };
+    const status = nightStatus(room.table, room.rebuys);
+    if (status.kind === "over") {
+      // The rebuyer holds every chip on the table and nobody can rebuy (CLB-119): the night ends with
+      // them as the winner, as settle ends any game over.
+      room.waitingForRebuy = false;
+      this.finish(room, { reason: "winner", winner: status.winner });
+      return { dealt: false, gameOver: room.gameOver! };
+    }
+    // Still one player with chips, but someone else can rebuy too: keep waiting.
+    if (status.kind !== "playing") return { dealt: false };
     room.waitingForRebuy = false;
     this.dealNext(room);
     return { dealt: true };

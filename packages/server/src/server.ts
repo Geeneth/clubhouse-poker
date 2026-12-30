@@ -700,6 +700,11 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
           return sendError(ws, "NOT_A_PLAYER", "Only a player in this room can rebuy.", message.type);
         }
         const outcome = store.rebuy(conn.roomCode, player.id);
+        // The last rebuy left them holding every chip (CLB-119): the night is over.
+        if (outcome.gameOver) {
+          clearNextHand(conn.roomCode);
+          return broadcastGameOver(conn.roomCode, outcome.gameOver);
+        }
         // If the night was waiting, a new hand was just dealt (and may already be over if everyone
         // was all-in from the blinds); otherwise everyone's view just shows the rebuy is in.
         return broadcastHand(conn.roomCode, outcome.dealt && store.getRoom(conn.roomCode)?.hand?.result != null);
