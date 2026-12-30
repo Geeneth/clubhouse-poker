@@ -352,8 +352,17 @@
           Waiting for a rebuy, or for the host to end the night
         </div>
       {/if}
-      {#if runOutNow}
-        <div class="banner run-out-banner" class:fx-slam={runOutLive} data-testid="run-out-banner">ALL IN</div>
+      <!-- The ALL IN banner hands over to the gold winner banner (CLB-126): seen live, it fades out as the
+           gold one pops in; otherwise (a reload's snapshot) only the gold one shows. -->
+      {#if runOutNow && (moment === null || winLive)}
+        <div
+          class="banner run-out-banner"
+          class:fx-slam={runOutLive}
+          class:fx-handoff={moment !== null}
+          aria-hidden={moment !== null}
+          data-testid="run-out-banner"
+          data-handoff={moment !== null}
+        >ALL IN</div>
       {/if}
       <ol class="board" data-testid="board" aria-label="Community cards">
         {#each view.board as card, i (`${view.handNumber}:${i}`)}
