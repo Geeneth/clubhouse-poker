@@ -21,6 +21,7 @@ import {
   turnControls,
   phoneFxKeys,
   applyResult,
+  resultSummary,
 } from "./handState";
 import type { HandResultView } from "@clubhouse/server/protocol";
 
@@ -461,5 +462,34 @@ describe("net result after a preflop all-in run-out (CLB-122)", () => {
     s = applyView(s, end).state;
     s = applyResult(s, result(1, [{ playerId: "me", amount: 40 }]));
     expect(s.result?.mine).toEqual({ outcome: "won", text: "You won 20" });
+  });
+});
+
+describe("result line for a kicked winner (CLB-132)", () => {
+  const result: HandResultView = {
+    handNumber: 1,
+    endedBy: "showdown",
+    board: [],
+    pots: [{ amount: 40, winners: [{ playerId: "gone", amount: 40 }] }],
+    winners: [{ playerId: "gone", amount: 40 }],
+    returned: [],
+    revealed: [],
+  };
+
+  it("names a winner the host kicked, whose seat has left the table, by their nickname", () => {
+    const v = view();
+    const kicked = { ...v, table: { ...v.table, stage: "complete" as const, kickedNicknames: [{ playerId: "gone", nickname: "Zed" }] } };
+    expect(resultSummary(kicked, result, null).winners).toBe("Pot: Zed won 40");
+    expect(applyResult(applyView(emptyHand, kicked).state, result).result?.winners).toBe("Pot: Zed won 40");
+  });
+
+  it("still says Someone for a winner it has no name for", () => {
+    expect(resultSummary(view(), result, null).winners).toBe("Pot: Someone won 40");
+  });
+
+  it("prefers the seated nickname while the kicked player is still at the table", () => {
+    const v = view();
+    const seated = { ...v, table: { ...v.table, players: [...v.table.players, { ...player("gone", 0), nickname: "Zed2", kicked: true }], kickedNicknames: [{ playerId: "gone", nickname: "Zed" }] } };
+    expect(resultSummary(seated, result, null).winners).toBe("Pot: Zed2 won 40");
   });
 });

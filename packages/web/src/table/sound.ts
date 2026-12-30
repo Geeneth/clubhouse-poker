@@ -172,9 +172,10 @@ export function soundCues(input: SoundInput): SoundCue[] {
         }
         break;
       case "show":
-        // A hand flipping face up at showdown (or as a run-out starts): the board's snap as it starts to
-        // turn over. The seats flip one after another, --fx-fast apart (CLB-126).
-        cues.push({ sound: "flip", delayMs: index * t.fast });
+        // A hand flipping face up at showdown (or as a run-out starts): the board's snap as it lands face
+        // up, halfway through its --fx-card flip (CLB-132). The seats flip one after another, --fx-fast
+        // apart (CLB-126).
+        cues.push({ sound: "flip", delayMs: index * t.fast + t.card / 2 });
         liveFlips++;
         break;
       case "bet": {
