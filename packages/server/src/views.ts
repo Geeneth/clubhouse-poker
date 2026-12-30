@@ -1,7 +1,7 @@
 // Views of a hand for each client (CLB-57). Every view is built from an explicit allow-list of
 // fields, picked one by one; nothing is spread or copied wholesale from the engine's HandState, so
 // the deck and other players' hole cards can never slip in (invariants 20, 21, 22 and 25).
-import type { Card, HandResult, HandSeat, LegalAction } from "@clubhouse/engine";
+import type { Card, HandResult, HandSeat, LegalAction, Street } from "@clubhouse/engine";
 import { legalActions, middlePots } from "@clubhouse/engine";
 import type { LiveHand } from "./play";
 import type {
@@ -71,7 +71,11 @@ function tablePlayer(
 export function tableView(room: Room, connected: ReadonlySet<string>): TableView | null {
   const live = room.hand;
   if (!live || !room.table) return null;
-  const h = live.hand;
+  // During an all-in run-out (CLB-117) the hand is shown as it was at showdown, before the payout, with
+  // only the board cards revealed so far: the result stays hidden until the river is out.
+  const runOut = room.runOutBoard !== null && live.runOut ? live.runOut : null;
+  const h = runOut ? runOut.hand : live.hand;
+  const board = runOut ? h.board.slice(0, room.runOutBoard!) : h.board;
   const players: TablePlayerView[] = [];
   room.table.seats.forEach((s, seat) => {
     if (!s) return;
@@ -80,9 +84,9 @@ export function tableView(room: Room, connected: ReadonlySet<string>): TableView
   });
   return {
     handNumber: live.number,
-    street: h.street,
-    stage: h.stage === "betting" ? "betting" : "complete",
-    board: h.board.map(cardView),
+    street: runOut ? streetFor(board.length) : h.street,
+    stage: runOut || h.stage === "betting" ? "betting" : "complete",
+    board: board.map(cardView),
     pot: h.pot,
     pots: h.stage === "complete" ? [] : middlePots(h.players).map((p) => ({ amount: p.amount, eligible: [...p.eligible] })),
     currentBet: h.currentBet,
@@ -101,8 +105,19 @@ export function tableView(room: Room, connected: ReadonlySet<string>): TableView
     paused: room.pausedAt !== null,
     pausedTurnMsLeft: room.pausedClocks ? room.pausedClocks.turnMsLeft : null,
     pausedBlindMsLeft: room.pausedClocks ? room.pausedClocks.blindMsLeft : null,
+    // Hole cards of the players still in, never a folded hand (invariants 21 and 22).
+    runOut: runOut
+      ? {
+          hands: h.players
+            .filter((p) => p.status !== "folded")
+            .map((p) => ({ playerId: p.id, hole: p.hole.map(cardView) })),
+        }
+      : null,
   };
 }
+
+/** The street a board of this many cards belongs to. */
+const streetFor = (cards: number): Street => (cards >= 5 ? "river" : cards === 4 ? "turn" : cards === 3 ? "flop" : "preflop");
 
 const legalActionView = (a: LegalAction): LegalActionView => {
   switch (a.type) {
@@ -125,9 +140,11 @@ const legalActionView = (a: LegalAction): LegalActionView => {
  * are not dealt in, plus whether they can still rebuy.
  */
 export function playerView(room: Room, playerId: string, connected: ReadonlySet<string>): PlayerView | null {
-  const table = tableView(room, connected);
+  const fullTable = tableView(room, connected);
   const live = room.hand;
-  if (!table || !live) return null;
+  if (!fullTable || !live) return null;
+  // A phone never gets anyone else's hole cards, not even in a run-out (invariants 20 and 23).
+  const table: TableView = fullTable.runOut ? { ...fullTable, runOut: { hands: [] } } : fullTable;
   const me = live.hand.players.find((p) => p.id === playerId);
   const myTurn = me !== undefined && live.hand.toAct === me.seat;
   return {
@@ -146,8 +163,12 @@ export function playerView(room: Room, playerId: string, connected: ReadonlySet<
 const amounts = (live: LiveHand, map: ReadonlyMap<string, number>): PlayerAmount[] =>
   live.hand.players.filter((p) => map.has(p.id)).map((p) => ({ playerId: p.id, amount: map.get(p.id)! }));
 
-/** The result of a finished hand, sent to everyone. Null while the hand is being played. */
-export function handResultView(live: LiveHand): HandResultView | null {
+/**
+ * The result of a finished hand, sent to everyone. Null while the hand is being played, and while its
+ * board is still being run out (CLB-117): pass the room's `runOutBoard`.
+ */
+export function handResultView(live: LiveHand, runOutBoard: number | null): HandResultView | null {
+  if (runOutBoard !== null) return null;
   const r: HandResult | null = live.result;
   if (!r || !live.endedBy) return null;
   const seatOrder = live.hand.players.map((p) => p.id);

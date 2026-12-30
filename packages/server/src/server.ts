@@ -14,6 +14,7 @@ import {
   JOIN_RATE_LIMITED_CLOSE_CODE,
   KICKED_CLOSE_CODE,
   REPLACED_CLOSE_CODE,
+  RUN_OUT_STREET_MS,
   WS_PATH,
   type ClientMessage,
   type ClientMessageType,
@@ -114,6 +115,8 @@ export interface StartServerOptions {
   readonly nextHandDelayMs?: number;
   /** Clock and timers. Defaults to realClock. */
   readonly clock?: Clock;
+  /** Milliseconds between the streets of an all-in run-out (CLB-117). Defaults to RUN_OUT_STREET_MS. */
+  readonly runOutStreetMs?: number;
   /** Milliseconds a room lives after its last connection closes. Defaults to ROOM_EXPIRY_MS. */
   readonly roomExpiryMs?: number;
   /** Milliseconds a lobby with no players lives after its last connection closes. Defaults to EMPTY_LOBBY_EXPIRY_MS. */
@@ -186,6 +189,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   const clock = options.clock ?? realClock;
   const store = options.store ?? new RoomStore({ now: () => clock.now() });
   const fixedNextHandDelayMs = options.nextHandDelayMs;
+  const runOutStreetMs = options.runOutStreetMs ?? RUN_OUT_STREET_MS;
   const roomExpiryMs = options.roomExpiryMs ?? ROOM_EXPIRY_MS;
   const emptyLobbyExpiryMs = options.emptyLobbyExpiryMs ?? EMPTY_LOBBY_EXPIRY_MS;
   const lobbySeatTimeoutMs = options.lobbySeatTimeoutMs ?? LOBBY_SEAT_TIMEOUT_MS;
@@ -201,6 +205,10 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
    * delay were left, by room code. Resuming starts the timer again with that much.
    */
   const pausedNextHand = new Map<string, number>();
+  /** The pending next street of each room's all-in run-out (CLB-117) and when it is due, by room code. */
+  const runOutTimers = new Map<string, { readonly handle: unknown; readonly dueAt: number }>();
+  /** Rooms paused during a run-out: how many ms were left until its next street, by room code. */
+  const pausedRunOut = new Map<string, number>();
   /** The running turn timer of each room and the turn it was set for, by room code. At most one per room. */
   const turnTimers = new Map<string, { readonly turnId: number; readonly handle: unknown }>();
   /** The pending deletion of each room with no connections left, by room code (CLB-64). */
@@ -266,6 +274,13 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     pausedNextHand.delete(roomCode);
   };
 
+  const clearRunOut = (roomCode: string): void => {
+    const timer = runOutTimers.get(roomCode);
+    if (timer !== undefined) clock.clearTimeout(timer.handle);
+    runOutTimers.delete(roomCode);
+    pausedRunOut.delete(roomCode);
+  };
+
   const clearTurnTimer = (roomCode: string): void => {
     const timer = turnTimers.get(roomCode);
     if (timer !== undefined) clock.clearTimeout(timer.handle);
@@ -310,6 +325,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     const timer = clock.setTimeout(() => {
       expiryTimers.delete(roomCode);
       clearNextHand(roomCode);
+      clearRunOut(roomCode);
       clearTurnTimer(roomCode);
       cancelSeatTimers(roomCode);
       store.deleteRoom(roomCode);
@@ -347,12 +363,19 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     }
   };
 
-  /** Send every connection in the room its own view of the hand, then the result if the hand just ended. */
+  /**
+   * Send every connection in the room its own view of the hand, then the result if the hand just ended.
+   * If it ended in an all-in run-out (CLB-117), the result waits: the run-out starts instead, and the
+   * result is sent with the river.
+   */
   const broadcastHand = (roomCode: string, withResult: boolean): void => {
     const room = store.getRoom(roomCode);
     if (!room || !room.hand) return;
     const connected = connectedIds(room.code);
-    const result = withResult ? handResultView(room.hand) : null;
+    const result = withResult ? handResultView(room.hand, room.runOutBoard) : null;
+    if (withResult && room.runOutBoard !== null && !runOutTimers.has(room.code) && !pausedRunOut.has(room.code)) {
+      scheduleRunOutStreet(room.code, runOutStreetMs);
+    }
     for (const [ws, conn] of connections) {
       if (conn.roomCode === room.code) sendView(ws, conn, room, connected);
     }
@@ -497,7 +520,8 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
       // A player coming back changes everyone's table view (they show as connected again).
       if (owner.role === "player" && room.phase === "playing") broadcastHand(room.code, false);
       else sendView(ws, conn, room, connectedIds(room.code));
-      const result = handResultView(room.hand);
+      // Mid run-out (CLB-117) a reconnecting screen gets the board so far; the result comes after the river.
+      const result = handResultView(room.hand, room.runOutBoard);
       if (result) send(ws, { type: "handResult", result });
     }
     if (room.gameOver) send(ws, gameOverMessage(room.gameOver));
@@ -567,6 +591,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   function endNightAfterError(roomCode: string): void {
     cancelSeatTimers(roomCode);
     clearNextHand(roomCode);
+    clearRunOut(roomCode);
     clearTurnTimer(roomCode);
     let over: GameOver;
     try {
@@ -577,6 +602,47 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
       return broadcastLobby(roomCode);
     }
     broadcastGameOver(roomCode, over);
+  }
+
+  /**
+   * Reveal the next street of the room's all-in run-out (CLB-117) in `delayMs`: everyone gets their view
+   * with it, and after the river the hand's result (which starts the next-hand pause). While paused the
+   * time left waits for the resume. The engine's result is already final; this only paces what is sent.
+   */
+  function scheduleRunOutStreet(roomCode: string, delayMs: number): void {
+    clearRunOut(roomCode);
+    if (store.getRoom(roomCode)?.pausedAt != null) {
+      pausedRunOut.set(roomCode, delayMs);
+      return;
+    }
+    const handle = clock.setTimeout(() => {
+      runOutTimers.delete(roomCode);
+      try {
+        const step = store.advanceRunOut(roomCode);
+        if (step === null) return;
+        if (step.done) return broadcastHand(roomCode, true);
+        broadcastHand(roomCode, false);
+        scheduleRunOutStreet(roomCode, runOutStreetMs);
+      } catch (e) {
+        console.error("Unexpected error revealing the next street of a run-out:", e);
+      }
+    }, delayMs);
+    runOutTimers.set(roomCode, { handle, dueAt: clock.now() + delayMs });
+  }
+
+  /**
+   * The night ended during an all-in run-out (CLB-117): the store now shows the whole board, so send
+   * everyone their view and the hand's result before the night's end. No next hand is scheduled.
+   */
+  function finishRunOutEarly(roomCode: string): void {
+    const room = store.getRoom(roomCode);
+    if (!room || !room.hand) return;
+    const connected = connectedIds(room.code);
+    for (const [ws, conn] of connections) if (conn.roomCode === room.code) sendView(ws, conn, room, connected);
+    const result = handResultView(room.hand, room.runOutBoard);
+    if (!result) return;
+    const message: ServerMessage = { type: "handResult", result };
+    for (const [ws, conn] of connections) if (conn.roomCode === room.code) send(ws, message);
   }
 
   /**
@@ -743,6 +809,10 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         const waiting = nextHandTimers.get(conn.roomCode);
         clearNextHand(conn.roomCode);
         if (waiting !== undefined) pausedNextHand.set(conn.roomCode, Math.max(0, waiting.dueAt - clock.now()));
+        // An all-in run-out (CLB-117) stops too, and carries on with the time that was left.
+        const street = runOutTimers.get(conn.roomCode);
+        clearRunOut(conn.roomCode);
+        if (street !== undefined) pausedRunOut.set(conn.roomCode, Math.max(0, street.dueAt - clock.now()));
         clearTurnTimer(conn.roomCode);
         return broadcastHand(conn.roomCode, false);
       }
@@ -753,6 +823,8 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         store.resume(conn.roomCode);
         const nextHandLeft = pausedNextHand.get(conn.roomCode);
         if (nextHandLeft !== undefined) scheduleNextHand(conn.roomCode, nextHandLeft);
+        const runOutLeft = pausedRunOut.get(conn.roomCode);
+        if (runOutLeft !== undefined) scheduleRunOutStreet(conn.roomCode, runOutLeft);
         // Sets the turn timer again for the time the player had left.
         return broadcastHand(conn.roomCode, false);
       }
@@ -760,10 +832,14 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
         if (conn.role !== "host" || conn.roomCode === null) {
           return sendError(ws, "NOT_HOST", "Only the host can end the night.", message.type);
         }
+        const runningOut = store.getRoom(conn.roomCode)?.runOutBoard != null;
         const over = store.endNight(conn.roomCode);
         cancelSeatTimers(conn.roomCode);
         clearNextHand(conn.roomCode);
+        clearRunOut(conn.roomCode);
         clearTurnTimer(conn.roomCode);
+        // Ended mid run-out (CLB-117): the hand was already decided, so show its whole board and result first.
+        if (runningOut) finishRunOutEarly(conn.roomCode);
         return broadcastGameOver(conn.roomCode, over);
       }
     }
@@ -832,6 +908,9 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
             for (const timer of nextHandTimers.values()) clock.clearTimeout(timer.handle);
             nextHandTimers.clear();
             pausedNextHand.clear();
+            for (const timer of runOutTimers.values()) clock.clearTimeout(timer.handle);
+            runOutTimers.clear();
+            pausedRunOut.clear();
             for (const timer of turnTimers.values()) clock.clearTimeout(timer.handle);
             turnTimers.clear();
             for (const timer of expiryTimers.values()) clock.clearTimeout(timer);

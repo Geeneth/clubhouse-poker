@@ -4,7 +4,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { WebSocket } from "ws";
 import { legalActions, seededRandomInt } from "@clubhouse/engine";
 import { RoomStore } from "./rooms";
-import type { ClientMessage, ServerMessage, TableView } from "./protocol";
+import { RUN_OUT_STREET_MS, type ClientMessage, type ServerMessage, type TableView } from "./protocol";
 import { NEXT_HAND_DELAY_MS, startServer, type Clock, type RunningServer } from "./server";
 
 type Msg<T extends ServerMessage["type"]> = Extract<ServerMessage, { type: T }>;
@@ -194,7 +194,7 @@ describe("pause and resume over WebSockets (CLB-76)", () => {
     const seed = seedWithOneBust(names);
     const { clock, host, phones, phoneOf } = await started(names, seed, 100);
     // Hand 1: everyone shoves.
-    while (tableOf(host).stage === "betting") {
+    while (tableOf(host).stage === "betting" && tableOf(host).toAct !== null) {
       const t = tableOf(host);
       const view = phoneOf(t.toAct!).client.last("playerView")!.view;
       const allIn = view.legalActions.some((a) => a.type === "allIn");
@@ -202,6 +202,9 @@ describe("pause and resume over WebSockets (CLB-76)", () => {
       phoneOf(t.toAct!).client.send({ type: "act", action: allIn ? { type: "allIn" } : { type: "call" } });
       await host.until((cl) => cl.received.slice(before).some((m) => m.type === "tableView"));
     }
+    // The board is run out a street at a time (CLB-117), then the result starts the next-hand pause.
+    clock.advance(3 * RUN_OUT_STREET_MS);
+    await host.until((cl) => cl.last("handResult") !== undefined);
     clock.advance(NEXT_HAND_DELAY);
     await hostSees(host, (t) => t.handNumber === 2);
     for (const p of phones) await p.client.until((cl) => cl.last("playerView")!.view.table.handNumber === 2);
@@ -212,7 +215,7 @@ describe("pause and resume over WebSockets (CLB-76)", () => {
     const seen = phones.map((p) => p.client.received.length);
     await host.request({ type: "pause" }, "tableView");
     const t = tableOf(host);
-    expect(t).toMatchObject({ paused: true, pausedTurnMsLeft: 20_000, pausedBlindMsLeft: 15 * MIN - 10_000 - NEXT_HAND_DELAY });
+    expect(t).toMatchObject({ paused: true, pausedTurnMsLeft: 20_000, pausedBlindMsLeft: 15 * MIN - 10_000 - NEXT_HAND_DELAY - 3 * RUN_OUT_STREET_MS });
     for (const [i, p] of phones.entries()) {
       await p.client.until((cl) => cl.received.slice(seen[i]).some((m) => m.type === "playerView"));
       const v = p.client.last("playerView")!.view;
@@ -404,6 +407,7 @@ function seedWithOneBust(names: readonly string[]): number {
       const all = legalActions(h).some((a) => a.type === "allIn");
       store.act(code, actor.id, all ? { type: "allIn" } : { type: "call" });
     }
+    while (store.advanceRunOut(code)?.done === false);
     if (store.getRoom(code)!.busted.length === 1) return seed;
   }
   throw new Error("no seed found");

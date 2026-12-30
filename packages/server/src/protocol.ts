@@ -351,7 +351,27 @@ export interface TableView {
    * next hand; null once blinds have stopped rising). Null while running.
    */
   readonly pausedBlindMsLeft: number | null;
+  /**
+   * Set during an all-in run-out (CLB-117): the betting is over with board cards still to come and
+   * nobody left who can bet. The server then reveals the rest of the board one street at a time, about
+   * RUN_OUT_STREET_MS apart, and sends the hand's result after the river. Null otherwise.
+   * Meanwhile `stage` stays "betting" with nobody to act, and the stacks and pots are the ones at showdown.
+   */
+  readonly runOut: RunOutView | null;
 }
+
+/** An all-in run-out in progress (CLB-117). */
+export interface RunOutView {
+  /**
+   * The hole cards of every player still in the hand (folded hands never), in seat order. Only the table
+   * screen gets them (invariant 21): a phone's table view always has an empty list here, and the phone
+   * finds its own cards in `PlayerView.hole`.
+   */
+  readonly hands: readonly { readonly playerId: string; readonly hole: readonly CardView[] }[];
+}
+
+/** About how long the server waits between the streets of an all-in run-out, in ms (CLB-117). */
+export const RUN_OUT_STREET_MS = 1500;
 
 /** A legal action for the player whose turn it is. Bet/raise min and max are "raise to" totals. */
 export type LegalActionView =

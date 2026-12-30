@@ -80,6 +80,7 @@ describe("tableView", () => {
       paused: false,
       pausedTurnMsLeft: null,
       pausedBlindMsLeft: null,
+      runOut: null,
     });
   });
 
@@ -269,14 +270,14 @@ describe("playerView", () => {
 describe("handResultView", () => {
   test("is null while the hand is being played", () => {
     const { room } = setup();
-    expect(handResultView(room().hand!)).toBeNull();
+    expect(handResultView(room().hand!, null)).toBeNull();
   });
 
   test("a hand ending in folds reveals nothing", () => {
     const { store, code, room, toAct, joined } = setup();
     store.act(code, toAct(), { type: "fold" });
     store.act(code, toAct(), { type: "fold" });
-    const result = handResultView(room().hand!)!;
+    const result = handResultView(room().hand!, null)!;
     expect(result.endedBy).toBe("fold");
     expect(result.revealed).toEqual([]);
     expect(cardsIn(result)).toEqual([]);
@@ -295,7 +296,7 @@ describe("handResultView", () => {
     store.act(code, toAct(), { type: "check" });
     while (room().hand!.hand.stage === "betting") store.act(code, toAct(), { type: "check" });
     const live = room().hand!;
-    const result = handResultView(live)!;
+    const result = handResultView(live, null)!;
     expect(result.endedBy).toBe("showdown");
     const shown = live.hand.players.filter((p) => p.id !== folder).map((p) => p.id);
     expect(result.revealed.map((r) => r.playerId)).toEqual(shown);

@@ -88,7 +88,8 @@ let clients: Client[];
 beforeEach(async () => {
   // The default store: decks are shuffled with node:crypto, as in a live game.
   store = new RoomStore();
-  server = await startServer({ port: 0, host: "127.0.0.1", store });
+  // A short all-in run-out (CLB-117), so these real-time tests don't wait 1.5s per street.
+  server = await startServer({ port: 0, host: "127.0.0.1", store, runOutStreetMs: 20 });
   clients = [];
 });
 
@@ -197,6 +198,14 @@ function assertNothingHiddenWasSent(game: { host: Client; roomCode: string; phon
         const t = msg.type === "tableView" ? msg.view : msg.view.table;
         shownBoard = t.board.map((c) => cardId(c as Card));
         expect(shownBoard.length).toBe(BOARD_SIZE[t.street]);
+        // An all-in run-out (CLB-117) shows the table, and only the table, the hands still in.
+        if (t.runOut !== null) {
+          if (msg.type === "playerView") expect(t.runOut.hands).toEqual([]);
+          for (const h of t.runOut.hands) {
+            expect(shownAtShowdown).toContain(h.playerId);
+            holes.get(h.playerId)!.forEach((c) => allowed.add(c));
+          }
+        }
       } else if (msg.type === "handResult") {
         shownBoard = msg.result.board.map((c) => cardId(c as Card));
         if (msg.result.endedBy === "showdown") for (const id of shownAtShowdown) holes.get(id)!.forEach((c) => allowed.add(c));
@@ -321,6 +330,10 @@ describe("playing a hand over WebSockets", () => {
     const game = await start(["Ada", "Bob"]);
     await act(game, () => ({ type: "allIn" }));
     await act(game, checkOrCall);
+    // The board is run out a street at a time (CLB-117); the result comes after the river.
+    for (const c of [game.host, ...game.phones.map((p) => p.client)]) {
+      for (let guard = 0; guard < 50 && !lastOf(c, "handResult"); guard++) await c.waitFor(c.received.length + 1);
+    }
     const final = tableOf(game.host);
     expect(final.stage).toBe("complete");
     expect(final.board).toHaveLength(5);

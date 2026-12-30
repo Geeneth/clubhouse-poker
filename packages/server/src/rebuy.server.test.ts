@@ -83,6 +83,7 @@ function seedWithOneBust(names: readonly string[]): number {
       const all = legalActions(h).some((a) => a.type === "allIn");
       store.act(code, actor.id, all ? { type: "allIn" } : { type: "call" });
     }
+    while (store.advanceRunOut(code)?.done === false);
     if (store.getRoom(code)!.busted.length === 1) return seed;
   }
   throw new Error("no seed found");
@@ -102,7 +103,8 @@ describe("rebuy and spectators over WebSockets (CLB-62)", () => {
   /** A server and a room of these players at 100 chips, with a deck where hand 1 all-in busts exactly one. */
   async function room(names: readonly string[]) {
     const store = new RoomStore({ shuffleRandomInt: seededRandomInt(seedWithOneBust(names)) });
-    server = await startServer({ port: 0, host: "127.0.0.1", store, nextHandDelayMs: 100 });
+    // A short all-in run-out (CLB-117): these tests run in real time.
+    server = await startServer({ port: 0, host: "127.0.0.1", store, nextHandDelayMs: 100, runOutStreetMs: 10 });
     const connect = async () => {
       const c = await Client.connect(server!.port);
       clients.push(c);

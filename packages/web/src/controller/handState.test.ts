@@ -60,6 +60,7 @@ function view(over: { legal?: LegalActionView[]; toAct?: string | null; turnId?:
       paused: over.paused ?? false,
       pausedTurnMsLeft: null,
       pausedBlindMsLeft: null,
+      runOut: null,
     },
   };
 }
