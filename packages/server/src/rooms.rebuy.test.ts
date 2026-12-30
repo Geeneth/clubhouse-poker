@@ -433,3 +433,18 @@ describe("a finished night has no pending rebuys (CLB-125)", () => {
     for (const id of ids) expect(playerView(room, id, everyone(ids))!.rebuyPending).toBe(false);
   });
 });
+
+describe("a night halted after an error (CLB-126)", () => {
+  test("is no longer waiting for a rebuy, and tells nobody it is", () => {
+    const { store, code, ids, out } = afterFirstHandBusts(2, 1);
+    store.nextHand(code);
+    expect(store.getRoom(code)!.waitingForRebuy).toBe(true);
+    store.haltAfterError(code);
+    const room = store.getRoom(code)!;
+    expect(room.phase).toBe("over");
+    expect(room.waitingForRebuy).toBe(false);
+    expect(tableView(room, everyone(ids))!.waitingForRebuy).toBe(false);
+    for (const id of ids) expect(playerView(room, id, everyone(ids))!.table.waitingForRebuy).toBe(false);
+    expectRoomError(() => store.rebuy(code, out[0]!), "GAME_OVER");
+  });
+});
