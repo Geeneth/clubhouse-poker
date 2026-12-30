@@ -224,3 +224,74 @@ describe("server clock", () => {
     expect(conn.clock.offsetMs).toBeLessThan(-1900);
   });
 });
+
+describe("blocked or full storage never stops joining (CLB-121)", () => {
+  function throwingConnection(storage: StorageLike | undefined) {
+    const sockets: FakeSocket[] = [];
+    const conn = new GameConnection({
+      role: "player",
+      url: "ws://test/ws",
+      storage,
+      createSocket: () => {
+        const s = new FakeSocket();
+        sockets.push(s);
+        return s;
+      },
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+    });
+    return { conn, sockets };
+  }
+
+  test("a full store (setItem throws QuotaExceededError) still delivers joined to listeners", () => {
+    const data = new Map<string, string>();
+    const { conn, sockets } = throwingConnection({
+      getItem: (k) => data.get(k) ?? null,
+      setItem: () => {
+        throw new DOMException("quota exceeded", "QuotaExceededError");
+      },
+      removeItem: (k) => void data.delete(k),
+    });
+    const seen: string[] = [];
+    conn.onMessage((m) => seen.push(m.type));
+    conn.connect();
+    sockets[0]!.open();
+    expect(() =>
+      sockets[0]!.receive({ type: "joined", roomCode: "ABCD", playerId: "p1", nickname: "Ada", token: "secret" }),
+    ).not.toThrow();
+    expect(seen).toEqual(["joined"]);
+  });
+
+  test("a blocked store (every call throws SecurityError) still builds, connects, joins and forgets", () => {
+    const blocked = () => {
+      throw new DOMException("blocked", "SecurityError");
+    };
+    const { conn, sockets } = throwingConnection({ getItem: blocked, setItem: blocked, removeItem: blocked });
+    expect(conn.roomCode).toBeNull();
+    const seen: string[] = [];
+    conn.onMessage((m) => seen.push(m.type));
+    conn.connect();
+    expect(() => sockets[0]!.open()).not.toThrow();
+    expect(sockets[0]!.sent).toEqual([]);
+    sockets[0]!.receive({ type: "joined", roomCode: "ABCD", playerId: "p1", nickname: "Ada", token: "secret" });
+    sockets[0]!.receive({ type: "kicked" });
+    expect(seen).toEqual(["joined", "kicked"]);
+  });
+
+  test("with no storage option and window.localStorage blocked, the connection still constructs", () => {
+    const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      get: () => {
+        throw new DOMException("blocked", "SecurityError");
+      },
+    });
+    try {
+      const { conn } = throwingConnection(undefined);
+      expect(conn.roomCode).toBeNull();
+    } finally {
+      if (original) Object.defineProperty(globalThis, "localStorage", original);
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
+  });
+});
