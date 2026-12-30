@@ -9,7 +9,10 @@
   import GameOver from "./GameOver.svelte";
   import { SCREEN_TITLES } from "../screens";
   import Lobby from "./Lobby.svelte";
-  import { tableFxKeys } from "./gameState";
+  import { tableFxKeys, turnMsLeft } from "./gameState";
+  import { SoundBoard, type SoundSettings } from "../lib/audio";
+  import { loadSoundSettings, saveSoundSettings } from "../lib/soundSettings";
+  import { newLiveKeys, shouldTick, soundCues, tickSecond, type SoundTimings } from "./sound";
   import { initialState, reduce, sentHostAction, sentSetting, type SettingField } from "./lobbyState";
   import type { BlindSpeed } from "@clubhouse/server/protocol";
 
@@ -25,6 +28,47 @@
   // Bets sliding to the pot when a betting round ends (CLB-110); a reload's snapshot doesn't replay it.
   let bets = $state.raw(initialBetFx);
 
+  // Sound on the TV (CLB-114). Silent until the host's first click (browsers block sound before one).
+  const savedSound = loadSoundSettings();
+  let sound = $state<SoundSettings>(savedSound);
+  const board = new SoundBoard({ settings: savedSound });
+  function setSound(next: SoundSettings) {
+    sound = next;
+    board.setSettings(next);
+    saveSoundSettings(next);
+  }
+  const unlockSound = () => board.unlock();
+  /** An effect's length from brand.css in ms (0 under reduced motion), so each sound lands with its effect. */
+  function cssMs(name: string, fallback: number): number {
+    try {
+      const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      const n = parseFloat(value);
+      if (!Number.isFinite(n)) return fallback;
+      return value.endsWith("ms") ? n : n * 1000;
+    } catch {
+      return fallback;
+    }
+  }
+  const timings = (): SoundTimings => ({
+    card: cssMs("--fx-card", 400),
+    dealGap: cssMs("--fx-deal-gap", 200),
+    flopGap: cssMs("--fx-flop-gap", 400),
+    fast: cssMs("--fx-fast", 250),
+    sweep: cssMs("--fx-sweep", 600),
+    winLift: cssMs("--fx-win-lift", 300),
+  });
+  // The last 5 seconds of a turn tick once a second, from the server's deadline (silent while paused).
+  let lastTick: number | null = null;
+  onMount(() => {
+    const id = setInterval(() => {
+      const game = view.screen === "game" ? view.game : null;
+      const second = game ? tickSecond(turnMsLeft(game, (d) => clock.timeLeft(d)), game.paused) : null;
+      if (shouldTick(lastTick, second)) board.play("tick");
+      lastTick = second;
+    }, 100);
+    return () => clearInterval(id);
+  });
+
   onMount(() => {
     const offState = connection.onState(() => {
       status = connection.state;
@@ -32,9 +76,17 @@
     });
     const offMessage = connection.onMessage((message) => {
       if (message.type === "tableView") clock.sync(message.serverNow);
+      const fxBefore = fx, betsBefore = bets;
       view = reduce(view, message);
       fx = trackFx(fx, message, view.game ? tableFxKeys(view.game, view.result, message.type === "tableView") : null);
       bets = trackBets(bets, message, view.game);
+      for (const cue of soundCues({
+        prev: betsBefore.prev,
+        next: message.type === "tableView" ? view.game : null,
+        live: newLiveKeys(fxBefore, fx),
+        sweepStarted: bets.sweep !== null && bets.sweep !== betsBefore.sweep,
+        timings: timings(),
+      })) board.play(cue.sound, cue.delayMs);
       if (message.type === "error" || message.type === "roomCreated") creating = false;
     });
     connection.connect();
@@ -64,6 +116,9 @@
   const live = $derived(status === "connected");
 </script>
 
+<!-- Any click or key on the TV starts the audio (creating the room or starting the game counts). -->
+<svelte:window onclickcapture={unlockSound} onkeydowncapture={unlockSound} />
+
 {#if stopped}
   <Brand title={SCREEN_TITLES.table} kind="table" state={status} {stopped} />
 {:else if view.screen === "lobby"}
@@ -89,6 +144,8 @@
       onResume={() => hostAction({ type: "resume" })}
       onKick={(playerId) => hostAction({ type: "kickPlayer", playerId })}
       onEndNight={() => hostAction({ type: "endNight" })}
+      {sound}
+      onSound={setSound}
     />
   {:else}
     <Brand title="Game in progress" kind="table" state={status}>
