@@ -746,6 +746,8 @@ export class RoomStore {
     room.runOutBoard = null;
     // A halted night waits for nothing, a rebuy included (as finish() does since CLB-123).
     room.waitingForRebuy = false;
+    // Nor does it hold a rebuy sent mid-hand (as finish() does since CLB-125; CLB-127).
+    room.pendingRebuys = [];
   }
 
   /**

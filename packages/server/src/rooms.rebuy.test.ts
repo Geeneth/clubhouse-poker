@@ -448,3 +448,22 @@ describe("a night halted after an error (CLB-126)", () => {
     expectRoomError(() => store.rebuy(code, out[0]!), "GAME_OVER");
   });
 });
+
+describe("a night halted after an error drops pending rebuys (CLB-127)", () => {
+  test("a rebuy sent mid-hand is no longer pending, and no phone reports one", () => {
+    const { store, code, ids, out } = afterFirstHandBusts(3, 1);
+    const busted = out[0]!;
+    expect(store.nextHand(code).gameOver).toBeNull();
+    expect(store.getRoom(code)!.hand!.result).toBeNull();
+    expect(store.rebuy(code, busted)).toEqual({ dealt: false });
+    expect(store.getRoom(code)!.pendingRebuys).toEqual([busted]);
+    expect(playerView(store.getRoom(code)!, busted, everyone(ids))!.rebuyPending).toBe(true);
+
+    store.haltAfterError(code);
+    const room = store.getRoom(code)!;
+    expect(room.phase).toBe("over");
+    expect(room.waitingForRebuy).toBe(false);
+    expect(room.pendingRebuys).toEqual([]);
+    for (const id of ids) expect(playerView(room, id, everyone(ids))!.rebuyPending).toBe(false);
+  });
+});
