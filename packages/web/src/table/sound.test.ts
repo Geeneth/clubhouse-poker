@@ -137,6 +137,59 @@ describe("which sound each game event asks for", () => {
     expect(names(c2.send(tv(view({ ...flop, toAct: "b", turnId: 2 }))))).toEqual(["check"]);
   });
 
+  test("kicking an opponent is not a call, even when it ends the hand (CLB-128)", () => {
+    // Heads-up preflop: the small blind (a, 5 in) faces the big blind's 10. The host kicks the big blind,
+    // which ends the hand: a is paid the pot without putting in another chip.
+    const facing = view({ toAct: "a", currentBet: 10, button: "a", smallBlind: "a", bigBlind: "b", players: [player("a", { bet: 5, stack: 95 }), player("b", { bet: 10, stack: 90 })] });
+    const t = table();
+    t.send(tv(facing));
+    const cues = t.send(tv(view({
+      ...facing, stage: "complete", toAct: null, turnId: 2, currentBet: 0, pot: 0,
+      players: [player("a", { stack: 110 }), player("b", { stack: 90, status: "folded", kicked: true })],
+      kickedNicknames: [{ playerId: "b", nickname: "b" }],
+    })));
+    expect(names(cues)).not.toContain("call");
+    expect(names(cues)).not.toContain("check");
+    // A kick that moves the turn on mid-hand (three-handed) is silent for the player who had it too.
+    const three = view({ toAct: "a", currentBet: 10, players: [player("a", { bet: 5, stack: 95 }), player("b", { bet: 10, stack: 90 }), player("c", { bet: 10, stack: 90 })] });
+    const t2 = table();
+    t2.send(tv(three));
+    const moved = t2.send(tv(view({ ...three, toAct: "c", turnId: 2, players: [player("a", { bet: 5, stack: 95 }), player("b", { bet: 10, stack: 90 }), player("c", { bet: 10, stack: 90 })] })));
+    expect(names(moved)).not.toContain("call");
+  });
+
+  test("a raise that closes the round against a short all-in big blind sets chips down, not a call (CLB-128)", () => {
+    // Blinds 40/80, the big blind (a) all in for 70, the button (c) folded. The small blind (b, 40 in,
+    // 950 behind) raises to 200: nobody is left to answer, so the bets are swept and the run-out starts.
+    const facing = view({
+      toAct: "b", currentBet: 80, blinds: { small: 40, big: 80 }, button: "c", smallBlind: "b", bigBlind: "a",
+      players: [player("a", { bet: 70, stack: 0, status: "allIn" }), player("b", { bet: 40, stack: 950 }), player("c", { stack: 1940, status: "folded" })],
+    });
+    const t = table();
+    t.send(tv(facing));
+    const cues = t.send(tv(view({
+      ...facing, toAct: null, turnId: 2, currentBet: 0, pot: 270, runOut: { hands: [{ playerId: "a", hole: [card(9), card(10)] }, { playerId: "b", hole: [card(11), card(12)] }] },
+      players: [player("a", { stack: 0, status: "allIn" }), player("b", { stack: 790 }), player("c", { stack: 1940, status: "folded" })],
+    })));
+    expect(names(cues)).toContain("chips");
+    expect(names(cues).filter((n) => n === "chips")).toHaveLength(1);
+    expect(names(cues)).not.toContain("call");
+  });
+
+  test("a raise shown by its pill sets chips down once, and a short all-in call is still a call (CLB-128)", () => {
+    const flop = { street: "flop" as const, board: [card(2), card(3), card(4)] };
+    const t = table();
+    t.send(tv(view({ ...flop, toAct: "b", currentBet: 50, players: [player("a", { bet: 50, stack: 50 }), player("b", { stack: 200 }), player("c")] })));
+    const raise = t.send(tv(view({ ...flop, toAct: "c", turnId: 2, currentBet: 100, players: [player("a", { bet: 50, stack: 50 }), player("b", { bet: 100, stack: 100 }), player("c")] })));
+    expect(names(raise)).toEqual(["chips"]);
+    // Short of the amount to call, all in, and it closes the round: still a call.
+    const t2 = table();
+    t2.send(tv(view({ ...flop, toAct: "b", currentBet: 50, players: [player("a", { bet: 50, stack: 50 }), player("b", { stack: 30 }), player("c", { status: "folded" })] })));
+    const short = t2.send(tv(view({ ...flop, toAct: null, turnId: 2, currentBet: 0, pot: 80, players: [player("a", { stack: 50 }), player("b", { stack: 0, status: "allIn" }), player("c", { status: "folded" })] })));
+    expect(names(short)).toContain("call");
+    expect(names(short)).not.toContain("chips");
+  });
+
   test("a check is two knuckle taps", () => {
     const t = table();
     t.send(tv(view({ street: "flop", board: [card(2), card(3), card(4)], toAct: "a" })));
