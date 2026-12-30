@@ -12,7 +12,7 @@ function view(over: Partial<TableView> = {}): TableView {
     handNumber: 1, street: "preflop", stage: "betting", board: [], pot: 0, pots: [], currentBet: 0,
     blinds: { small: 1, big: 2 }, blindLevel: 1, nextBlindLevelAt: null, button: "a", smallBlind: "b", bigBlind: "c",
     toAct: "a", turnEndsAt: null, turnId: 1, turnMs: 30_000, players: [player("a"), player("b"), player("c")],
-    waitingForRebuy: false, paused: false, pausedTurnMsLeft: null, pausedBlindMsLeft: null, runOut: null, ...over,
+    waitingForRebuy: false, paused: false, pausedTurnMsLeft: null, pausedBlindMsLeft: null, runOut: null, kickedNicknames: [], ...over,
   };
 }
 

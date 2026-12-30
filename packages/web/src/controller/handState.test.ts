@@ -63,6 +63,7 @@ function view(over: { legal?: LegalActionView[]; toAct?: string | null; turnId?:
       pausedTurnMsLeft: null,
       pausedBlindMsLeft: null,
       runOut: null,
+      kickedNicknames: [],
     },
   };
 }

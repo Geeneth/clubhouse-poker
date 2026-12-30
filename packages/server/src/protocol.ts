@@ -358,6 +358,12 @@ export interface TableView {
    * Meanwhile `stage` stays "betting" with nobody to act, and the stacks and pots are the ones at showdown.
    */
   readonly runOut: RunOutView | null;
+  /**
+   * The nicknames of the players the host kicked during the night (CLB-126), in kick order. A kicked
+   * player can leave the table before their hand's result is on screen (between hands their seat goes at
+   * once), so the TV names them from here instead of from `players`. Nicknames only: nothing else.
+   */
+  readonly kickedNicknames: readonly { readonly playerId: string; readonly nickname: string }[];
 }
 
 /** An all-in run-out in progress (CLB-117). */

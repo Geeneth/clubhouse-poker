@@ -3,7 +3,7 @@ import type { TablePlayerView, TableView } from "@clubhouse/server/protocol";
 import type { HandResultView } from "@clubhouse/server/protocol";
 import { BET_PILL, betRect, BOARD_CARD, formatChips, MIDDLE, OVAL, overlaps, seatLayout, seatRect, SEAT, sidePotLine, STAGE } from "./gameState";
 import { SEAT_PANEL, seatOptionsLabel, seatPanelRect, tableFxKeys } from "./gameState";
-import { cardKey, handName, heldStack, POT_POINT, potFlyOffset, WIN_FX_KEY, winCardState, winMoment, winStart, winTimeline } from "./gameState";
+import { cardKey, handName, heldStack, POT_POINT, potFlyOffset, tableNames, WIN_FX_KEY, winCardState, winMoment, winStart, winTimeline } from "./gameState";
 import { blindClock, categoryName, formatClock, potLabels, resultDisplay, seatBadges, seatDisplay, seatFolded, statusText, totalPot, turnMsLeft, turnShare, turnWarning, warnSecond, TURN_WARN_MS } from "./gameState";
 
 function player(id: string, over: Partial<TablePlayerView> = {}): TablePlayerView {
@@ -15,7 +15,7 @@ function view(over: Partial<TableView> = {}): TableView {
     handNumber: 1, street: "flop", stage: "betting", board: [], pot: 0, pots: [], currentBet: 0,
     blinds: { small: 1, big: 2 }, blindLevel: 1, nextBlindLevelAt: null, button: "a", smallBlind: "b", bigBlind: "c",
     toAct: "a", turnEndsAt: null, turnId: 1, turnMs: 30_000, players: [player("a"), player("b"), player("c")],
-    waitingForRebuy: false, paused: false, pausedTurnMsLeft: null, pausedBlindMsLeft: null, runOut: null, ...over,
+    waitingForRebuy: false, paused: false, pausedTurnMsLeft: null, pausedBlindMsLeft: null, runOut: null, kickedNicknames: [], ...over,
   };
 }
 
@@ -508,6 +508,18 @@ describe("the winner moment (CLB-112)", () => {
     expect(m.lines.map((l) => l.playerId)).toEqual(["b", "d"]);
     for (const card of [...bobFive, ...diaFive]) expect(winCardState(m, card)).toBe("lift");
     expect(winCardState(m, c(9, "diamonds"))).toBe("dim");
+  });
+
+  test("a winner kicked before the banner shows keeps their nickname, not \"Someone\" (CLB-126)", () => {
+    // Dia won, then the host kicked her: her seat has left the table, but the view still names her.
+    const after = view({ players: [player("a", { nickname: "Ada" }), player("b", { nickname: "Bob" })], kickedNicknames: [{ playerId: "d", nickname: "Dia" }] });
+    const names = tableNames(after);
+    expect(names.get("d")).toBe("Dia");
+    expect(names.get("a")).toBe("Ada");
+    expect(winMoment(single, names).lines.map((l) => l.text)).toEqual(["Dia wins 1,800 · Two pair, aces and sixes"]);
+    expect(resultDisplay(single, names).headline).not.toContain("Someone");
+    // Without the kicked list there is nobody to name.
+    expect(winMoment(single, tableNames(view({ players: after.players }))).lines[0]!.name).toBe("Someone");
   });
 
   test("a win by folds: the banner has no hand name, and no card lifts or dims", () => {
