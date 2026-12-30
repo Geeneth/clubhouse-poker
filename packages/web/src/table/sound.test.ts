@@ -354,11 +354,12 @@ describe("which sound each game event asks for", () => {
       returned: [],
     } as unknown as HandResultView;
     const cues = t.send({ type: "handResult", result });
-    // Each hand snaps as it starts to flip, 250ms apart (CLB-126).
+    // Each hand snaps as it lands face up, halfway through its 400ms flip, and the hands start 250ms
+    // apart (CLB-126, CLB-132): 0 + 200 and 250 + 200.
     // Two hands flip 250ms apart, each taking 400ms: 650ms, then the 300ms lift.
     expect(cues).toEqual([
-      { sound: "flip", delayMs: 0 },
-      { sound: "flip", delayMs: 250 },
+      { sound: "flip", delayMs: 200 },
+      { sound: "flip", delayMs: 450 },
       { sound: "win", delayMs: 950 },
     ]);
     expect(SOUND_LEVEL.win).toBe("big");
@@ -457,7 +458,7 @@ describe("the all-in run-out (CLB-118)", () => {
 
   test("the hands still in snap as they flip face up at the run-out's start, and never again (CLB-126)", () => {
     const { start, flop, river, win } = runOut();
-    expect(start.filter((c) => c.sound === "flip")).toEqual([{ sound: "flip", delayMs: 0 }, { sound: "flip", delayMs: 250 }]);
+    expect(start.filter((c) => c.sound === "flip")).toEqual([{ sound: "flip", delayMs: 200 }, { sound: "flip", delayMs: 450 }]);
     // The flop's snaps are its three board cards; the result flips no hand again.
     expect(names(flop).filter((n) => n === "flip")).toHaveLength(3);
     expect(names(river).filter((n) => n === "flip")).toHaveLength(1);

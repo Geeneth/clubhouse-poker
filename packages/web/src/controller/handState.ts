@@ -132,7 +132,7 @@ export interface ResultSummary {
 
 export function resultSummary(view: PlayerView, result: HandResultView, startStack: HandState["startStack"]): ResultSummary {
   const names = result.winners.map((w) => {
-    const name = w.playerId === view.playerId ? "You" : (nameOf(view, w.playerId) ?? "Someone");
+    const name = w.playerId === view.playerId ? "You" : (nameOf(view, w.playerId) ?? kickedName(view, w.playerId) ?? "Someone");
     return `${name} won ${w.amount}`;
   });
   const mine = me(view);
@@ -199,6 +199,14 @@ export function me(view: PlayerView): TablePlayerView | undefined {
 export function nameOf(view: PlayerView, playerId: string | null): string | null {
   if (playerId === null) return null;
   return view.table.players.find((p) => p.id === playerId)?.nickname ?? null;
+}
+
+/**
+ * The nickname of a player the host kicked during the night (CLB-126), whose seat may have left the
+ * table before their hand's result arrives. The phone names them as the TV banner does (CLB-132).
+ */
+export function kickedName(view: PlayerView, playerId: string): string | null {
+  return view.table.kickedNicknames.find((k) => k.playerId === playerId)?.nickname ?? null;
 }
 
 /** Everything in the middle: earlier streets' pot plus this street's bets. */
