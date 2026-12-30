@@ -30,8 +30,23 @@ import { handResultView, playerView, tableView } from "./views";
 export const DEFAULT_PORT = 3000;
 /** Largest incoming WebSocket frame, in bytes. Lobby messages are tiny; bigger frames close the socket. */
 export const MAX_MESSAGE_BYTES = 16 * 1024;
-/** How long after a hand ends the next one starts (or the game-over message is sent), in ms. */
-export const NEXT_HAND_DELAY_MS = 4000;
+/**
+ * How long after a hand ends the next one starts (or the game-over message is sent), in ms: the pause
+ * after a win by everyone folding, or a showdown of two hands. Long enough for the TV's winner moment
+ * (CLB-112), which ends about 2.5s after the result.
+ */
+export const NEXT_HAND_DELAY_MS = 3000;
+/**
+ * The extra pause for each hand shown at showdown beyond two, in ms (CLB-116). The TV flips the shown
+ * hands one after another (0.25s apart) before the winner moment starts, so the pause grows a bit faster
+ * than the flips: with 8 hands the moment ends about 4.05s after the result and the next deal is at 4.8s.
+ */
+export const NEXT_HAND_DELAY_PER_EXTRA_HAND_MS = 300;
+
+/** The pause before the next deal after a hand that showed `shownHands` hands (0 for a fold win), in ms. */
+export function nextHandDelay(shownHands: number): number {
+  return NEXT_HAND_DELAY_MS + Math.max(0, shownHands - 2) * NEXT_HAND_DELAY_PER_EXTRA_HAND_MS;
+}
 /** How long a room lives after its last connection (table screen or phone) closes, in ms (CLB-64). */
 export const ROOM_EXPIRY_MS = 60 * 60 * 1000;
 /**
@@ -92,7 +107,10 @@ export interface StartServerOptions {
   readonly host?: string;
   /** The room store to use. Defaults to a fresh one. */
   readonly store?: RoomStore;
-  /** Milliseconds between a hand ending and the next one starting. Defaults to NEXT_HAND_DELAY_MS; tests pass a short one. */
+  /**
+   * Milliseconds between a hand ending and the next one starting, the same after every hand. Defaults
+   * to nextHandDelay(hands shown at showdown); tests pass a fixed one.
+   */
   readonly nextHandDelayMs?: number;
   /** Clock and timers. Defaults to realClock. */
   readonly clock?: Clock;
@@ -167,7 +185,7 @@ export function lobbyView(room: Room, connected: ReadonlySet<string>): Lobby {
 export function startServer(options: StartServerOptions = {}): Promise<RunningServer> {
   const clock = options.clock ?? realClock;
   const store = options.store ?? new RoomStore({ now: () => clock.now() });
-  const nextHandDelayMs = options.nextHandDelayMs ?? NEXT_HAND_DELAY_MS;
+  const fixedNextHandDelayMs = options.nextHandDelayMs;
   const roomExpiryMs = options.roomExpiryMs ?? ROOM_EXPIRY_MS;
   const emptyLobbyExpiryMs = options.emptyLobbyExpiryMs ?? EMPTY_LOBBY_EXPIRY_MS;
   const lobbySeatTimeoutMs = options.lobbySeatTimeoutMs ?? LOBBY_SEAT_TIMEOUT_MS;
@@ -341,7 +359,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     if (result) {
       const message: ServerMessage = { type: "handResult", result };
       for (const [ws, conn] of connections) if (conn.roomCode === room.code) send(ws, message);
-      scheduleNextHand(room.code);
+      scheduleNextHand(room.code, fixedNextHandDelayMs ?? nextHandDelay(result.revealed.length));
     }
     syncTurnTimer(room.code);
   };
@@ -562,10 +580,10 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
   }
 
   /**
-   * After a hand ends, wait `delayMs` (nextHandDelayMs, or what was left of it when the game was
+   * After a hand ends, wait `delayMs` (the pause for that hand, or what was left of it when the game was
    * paused), then deal the next hand or, if the game is over, end the night.
    */
-  function scheduleNextHand(roomCode: string, delayMs: number = nextHandDelayMs): void {
+  function scheduleNextHand(roomCode: string, delayMs: number): void {
     clearNextHand(roomCode);
     // A hand that ends while paused (a kick can end one, CLB-78) waits for the resume to count down.
     if (store.getRoom(roomCode)?.pausedAt != null) {
