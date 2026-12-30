@@ -121,10 +121,11 @@ function expectStreetByStreet(seen: readonly Frame[]) {
   expect(runOut.filter((f) => f.win).every((f) => f.board === 5)).toBe(true);
 }
 
-/** The end state, with or without motion: banner, dimmed folded seat, both hands up, five cards, the result, and no odds. */
-async function expectEndState(tv: Page, result: HandResultView, folder: string) {
+/** The ALL IN banner while the board runs out: pink, heavy, above the board. */
+async function expectAllInBanner(tv: Page) {
   const banner = tv.getByTestId("run-out-banner");
   await expect(banner).toHaveText("ALL IN");
+  await tv.evaluate(() => Promise.all(document.getAnimations().filter((a) => (a as CSSAnimation).animationName === "fx-slam").map((a) => a.finished)).then(() => undefined));
   const style = await banner.evaluate((el) => {
     const s = getComputedStyle(el);
     return { bg: s.backgroundColor, color: s.color, size: s.fontSize, weight: Number(s.fontWeight), spacing: parseFloat(s.letterSpacing), scale: s.scale, opacity: s.opacity };
@@ -139,6 +140,14 @@ async function expectEndState(tv: Page, result: HandResultView, folder: string) 
   const bannerBox = (await banner.boundingBox())!;
   const boardBox = (await tv.getByTestId("board").boundingBox())!;
   expect(bannerBox.y + bannerBox.height).toBeLessThanOrEqual(boardBox.y + 1);
+}
+
+/** The end state, with or without motion: the gold banner in place of ALL IN, dimmed folded seat, both hands up, five cards, the result, and no odds. */
+async function expectEndState(tv: Page, result: HandResultView, folder: string) {
+  // The ALL IN banner has handed over to the gold winner banner (CLB-126): it is gone.
+  const allIn = tv.getByTestId("run-out-banner");
+  await expect(allIn).toHaveAttribute("data-handoff", "true");
+  expect(await allIn.evaluate((el) => getComputedStyle(el).opacity)).toBe("0");
 
   // The folded seat is dimmed; the two still in aren't, and show their own cards (the server's).
   const seats = await tv.getByTestId("seat").evaluateAll((els) =>
@@ -169,7 +178,7 @@ test.describe("with motion", () => {
       // Catch the river's flip and the winner moment's start the moment the result shows.
       const timing = t.tv.evaluate(
         () =>
-          new Promise<{ riverEnd: number; liftStart: number; bannerStart: number; riverAnim: string }>((resolve) => {
+          new Promise<{ riverEnd: number; liftStart: number; bannerStart: number; bannerEnd: number; handoffStart: number; handoffEnd: number; riverAnim: string }>((resolve) => {
             const id = setInterval(async () => {
               const banner = document.querySelector('[data-testid="win-banner"]') as HTMLElement | null;
               if (banner === null) return;
@@ -180,10 +189,20 @@ test.describe("with motion", () => {
               const bannerAnim = banner.getAnimations().find((a) => (a as CSSAnimation).animationName === "fx-win-banner")!;
               const lifted = document.querySelector('[data-win="lift"]') as HTMLElement;
               const liftAnim = lifted.getAnimations().find((a) => (a as CSSAnimation).animationName === "fx-win-lift")!;
-              await Promise.all([riverAnim.ready, bannerAnim.ready, liftAnim.ready]);
+              const allIn = document.querySelector('[data-testid="run-out-banner"]') as HTMLElement;
+              const handoffAnim = allIn.getAnimations().find((a) => (a as CSSAnimation).animationName === "fx-handoff")!;
+              await Promise.all([riverAnim.ready, bannerAnim.ready, liftAnim.ready, handoffAnim.ready]);
               const start = (a: Animation) => Number(a.startTime) + Number(a.effect!.getComputedTiming().delay);
               const end = (a: Animation) => start(a) + Number(a.effect!.getComputedTiming().duration);
-              resolve({ riverEnd: end(riverAnim), liftStart: start(liftAnim), bannerStart: start(bannerAnim), riverAnim: (riverAnim as CSSAnimation).animationName });
+              resolve({
+                riverEnd: end(riverAnim),
+                liftStart: start(liftAnim),
+                bannerStart: start(bannerAnim),
+                bannerEnd: end(bannerAnim),
+                handoffStart: start(handoffAnim),
+                handoffEnd: end(handoffAnim),
+                riverAnim: (riverAnim as CSSAnimation).animationName,
+              });
             }, 5);
           }),
       );
@@ -208,6 +227,7 @@ test.describe("with motion", () => {
       });
       expect(from).toEqual({ scale: "1.8", opacity: "0" });
       await t.tv.screenshot({ path: `${screenshots}/run-out-1-start-1920x1080.png` });
+      await expectAllInBanner(t.tv);
 
       // The flop: each card shakes, lifts and flips slowly (one second in all, the flip about 0.7s of it).
       await expect(t.tv.getByTestId("board-card")).toHaveCount(3);
@@ -221,6 +241,11 @@ test.describe("with motion", () => {
       // The winning five lift, and the gold banner pops in, only once the river's flip has finished.
       expect(at.liftStart).toBeGreaterThanOrEqual(at.riverEnd - 20);
       expect(at.bannerStart).toBeGreaterThan(at.riverEnd);
+      // The handoff (CLB-126): ALL IN fades out (0.3s) as the gold banner starts to pop in, and is gone
+      // before the gold banner is fully in.
+      expect(Math.abs(at.handoffStart - at.bannerStart)).toBeLessThan(20);
+      expect(at.handoffEnd - at.handoffStart).toBeCloseTo(300, -1);
+      expect(at.handoffEnd).toBeLessThan(at.bannerEnd);
 
       await t.observer.waitFor(() => t.observer.handResult?.result.handNumber === 1, "hand 1's result");
       const result = t.observer.handResult!.result;
@@ -249,6 +274,7 @@ test("reduced motion: the streets still come one at a time, but every card and b
     await expect(t.tv.getByTestId("run-out-banner")).toBeVisible();
     expect(await t.tv.getByTestId("run-out-banner").evaluate((el) => ({ name: getComputedStyle(el).animationName, scale: getComputedStyle(el).scale }))).toEqual({ name: "none", scale: "none" });
     await t.tv.screenshot({ path: `${screenshots}/run-out-4-reduced-motion-start-1920x1080.png` });
+    await expectAllInBanner(t.tv);
     await t.observer.waitFor(() => t.observer.handResult?.result.handNumber === 1, "hand 1's result");
     const result = t.observer.handResult!.result;
     await expect(t.tv.getByTestId("win-banner")).toBeVisible();

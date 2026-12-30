@@ -420,6 +420,9 @@ input:focus-visible {
   --fx-runout-card: 1s;
   --fx-runout-flip: 0.7s;
   --fx-runout-gap: 0.15s;
+  /* The handoff (CLB-126): the ALL IN banner fades out as the gold winner banner pops in, and is gone
+     before that is fully in (shorter than --fx-win-banner). */
+  --fx-allin-out: 0.3s;
 }
 
 /* A two-faced card: the front (the card's face, real text) and the back, turned away. Its faces fill it. */
@@ -537,6 +540,29 @@ input:focus-visible {
   100% {
     scale: 1;
     opacity: 1;
+  }
+}
+
+/* The ALL IN banner hands over to the gold winner banner (CLB-126): it fades out as the gold one starts
+   to pop in (--fx-win-banner-at). Its end state, gone, is the plain style, so reduced motion (no
+   animation) hides it at once. */
+.fx-handoff {
+  opacity: 0;
+  animation: fx-handoff var(--fx-allin-out) ease-in backwards;
+  animation-delay: var(--fx-win-banner-at, 0s);
+}
+.fx-slam.fx-handoff {
+  animation:
+    fx-slam var(--fx-allin-banner) cubic-bezier(0.3, 0, 0.4, 1) backwards,
+    fx-handoff var(--fx-allin-out) ease-in backwards;
+  animation-delay: 0s, var(--fx-win-banner-at, 0s);
+}
+@keyframes fx-handoff {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
   }
 }
 
@@ -794,6 +820,7 @@ input:focus-visible {
     --fx-runout-card: 0s;
     --fx-runout-flip: 0s;
     --fx-runout-gap: 0s;
+    --fx-allin-out: 0s;
   }
   /* Bets just disappear: no copy slides to the pot. The pot doesn't fly to the winner either. */
   .fx-sweep,

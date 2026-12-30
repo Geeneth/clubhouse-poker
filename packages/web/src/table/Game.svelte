@@ -35,6 +35,7 @@
     sidePotLine,
     statusText,
     sweepOffset,
+    tableNames,
     totalPot,
     turnMsLeft,
     turnShare,
@@ -214,7 +215,8 @@
   const undealt = $derived(Math.max(0, 5 - view.board.length));
   /** Design px to screen: positions come from the pure layout in gameState.ts. */
   const px = (n: number) => `calc(${n} * var(--s))`;
-  const names = $derived(new Map(view.players.map((p) => [p.id, p.nickname])));
+  // Kicked players too (CLB-126): a kicked winner keeps their name on the banner.
+  const names = $derived(tableNames(view));
 
   /** The key's place in its batch if it arrived live (it gets its effect), or null: it just appears. */
   const fxAt = (key: string) => liveIndex(fx, view.handNumber, key);
@@ -350,8 +352,17 @@
           Waiting for a rebuy, or for the host to end the night
         </div>
       {/if}
-      {#if runOutNow}
-        <div class="banner run-out-banner" class:fx-slam={runOutLive} data-testid="run-out-banner">ALL IN</div>
+      <!-- The ALL IN banner hands over to the gold winner banner (CLB-126): seen live, it fades out as the
+           gold one pops in; otherwise (a reload's snapshot) only the gold one shows. -->
+      {#if runOutNow && (moment === null || winLive)}
+        <div
+          class="banner run-out-banner"
+          class:fx-slam={runOutLive}
+          class:fx-handoff={moment !== null}
+          aria-hidden={moment !== null}
+          data-testid="run-out-banner"
+          data-handoff={moment !== null}
+        >ALL IN</div>
       {/if}
       <ol class="board" data-testid="board" aria-label="Community cards">
         {#each view.board as card, i (`${view.handNumber}:${i}`)}

@@ -6,7 +6,8 @@ import { WebSocket } from "ws";
 import { seededRandomInt } from "@clubhouse/engine";
 import { RoomStore } from "./rooms";
 import type { ClientMessage, ServerMessage, TableView } from "./protocol";
-import { NEXT_HAND_DELAY_MS, nextHandDelay, startServer, type Clock, type RunningServer } from "./server";
+import { RUN_OUT_STREET_MS } from "./protocol";
+import { NEXT_HAND_DELAY_AFTER_RUN_OUT_MS, NEXT_HAND_DELAY_MS, nextHandDelay, startServer, type Clock, type RunningServer } from "./server";
 
 type Msg<T extends ServerMessage["type"]> = Extract<ServerMessage, { type: T }>;
 
@@ -185,6 +186,12 @@ async function expectNextDealAt(g: Awaited<ReturnType<typeof started>>, delay: n
  */
 const winnerMomentEnd = (shown: number) => Math.max(shown > 0 ? (shown - 1) * 250 + 400 : 0, 600) + 300 + 400 + 700 + 500;
 
+/**
+ * The same after an all-in run-out (CLB-118): the shown hands flipped as the run-out started, and the
+ * moment waits for the river's slow flip (1s) instead. About 2.9s after the result.
+ */
+const runOutWinnerMomentEnd = () => Math.max(1000, 600) + 300 + 400 + 700 + 500;
+
 describe("the pause before the next deal (CLB-116)", () => {
   test("is 3 seconds after a fold win or two hands, plus 0.3s for each hand shown beyond two", () => {
     expect(NEXT_HAND_DELAY_MS).toBe(3_000);
@@ -237,5 +244,33 @@ describe("the pause before the next deal (CLB-116)", () => {
     expect(tableOf(g.host).handNumber).toBe(1);
     await g.host.request({ type: "resume" }, "tableView");
     await expectNextDealAt(g, 800);
+  });
+
+  test("is 1 second longer after an all-in run-out", () => {
+    expect(NEXT_HAND_DELAY_AFTER_RUN_OUT_MS).toBe(1_000);
+    expect(nextHandDelay(2, true)).toBe(4_000);
+    expect(nextHandDelay(8, true)).toBe(5_800);
+    expect(nextHandDelay(2, false)).toBe(3_000);
+  });
+
+  test("after an all-in run-out the next deal is 4 seconds after the result, at least 0.5s after the winner moment", async () => {
+    expect(runOutWinnerMomentEnd()).toBe(2_900);
+    const g = await started(3);
+    // Preflop the first to act shoves, the next calls and the last folds, so two run the board out and
+    // the third, with chips left, is dealt the next hand.
+    for (const action of [{ type: "allIn" as const }, { type: "call" as const }, { type: "fold" as const }]) {
+      const t = tableOf(g.host);
+      const phone = c(g.phones.get(c(t.toAct ?? undefined)));
+      await phone.until((cl) => (cl.last("playerView")?.view.legalActions.length ?? 0) > 0);
+      phone.send({ type: "act", action, turnId: t.turnId ?? undefined });
+      await g.host.until((cl) => tableOf(cl).turnId !== t.turnId);
+    }
+    await g.host.until((cl) => tableOf(cl).runOut !== null);
+    // Flop, turn and river, RUN_OUT_STREET_MS apart; the result comes with the river.
+    for (let street = 0; street < 3; street++) g.clock.advance(RUN_OUT_STREET_MS);
+    await g.host.until((cl) => cl.last("handResult") !== undefined);
+    expect(g.host.last("handResult")!.result.board).toHaveLength(5);
+    await expectNextDealAt(g, 4_000);
+    expect(4_000 - runOutWinnerMomentEnd()).toBeGreaterThanOrEqual(500);
   });
 });

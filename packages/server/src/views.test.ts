@@ -81,6 +81,7 @@ describe("tableView", () => {
       pausedTurnMsLeft: null,
       pausedBlindMsLeft: null,
       runOut: null,
+      kickedNicknames: [],
     });
   });
 
@@ -147,6 +148,25 @@ describe("tableView", () => {
     const next = tableView(room(), everyone(room()))!;
     expect(next.players.map((p) => p.id)).not.toContain(bob);
     expect(next.players.map((p) => p.kicked)).toEqual([false, false]);
+  });
+
+  test("names every player kicked during the night, even after their seat has left the table (CLB-126)", () => {
+    const { store, code, joined, room, toAct } = setup();
+    const ids = joined.map((j) => j.playerId);
+    const bob = ids.find((id) => id !== toAct())!;
+    const nick = joined.find((j) => j.playerId === bob)!.nickname;
+    store.kickPlayer(code, bob);
+    expect(tableView(room(), everyone(room()))!.kickedNicknames).toEqual([{ playerId: bob, nickname: nick }]);
+    store.act(code, toAct(), { type: "fold" });
+    store.nextHand(code);
+    const next = tableView(room(), everyone(room()))!;
+    expect(next.players.map((p) => p.id)).not.toContain(bob);
+    expect(next.kickedNicknames).toEqual([{ playerId: bob, nickname: nick }]);
+    // Every phone gets the same public list, and it carries nothing but the nickname (no token, no chips).
+    const other = ids.find((id) => id !== bob)!;
+    expect(playerView(room(), other, everyone(room()))!.table.kickedNicknames).toEqual(next.kickedNicknames);
+    const kickedToken = joined.find((j) => j.playerId === bob)!.token;
+    expect(JSON.stringify(next)).not.toContain(kickedToken);
   });
 
   test("never contains a hole card, a deck card or a token", () => {

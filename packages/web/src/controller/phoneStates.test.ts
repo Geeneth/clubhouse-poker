@@ -48,6 +48,7 @@ function view(
       pausedTurnMsLeft: null,
       pausedBlindMsLeft: null,
       runOut: null,
+      kickedNicknames: [],
     },
   };
 }

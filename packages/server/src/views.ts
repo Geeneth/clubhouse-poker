@@ -113,6 +113,7 @@ export function tableView(room: Room, connected: ReadonlySet<string>): TableView
             .map((p) => ({ playerId: p.id, hole: p.hole.map(cardView) })),
         }
       : null,
+    kickedNicknames: room.kicked.map((k) => ({ playerId: k.id, nickname: k.nickname })),
   };
 }
 

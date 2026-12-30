@@ -266,6 +266,17 @@ export interface WinMoment {
   readonly lifted: ReadonlySet<string> | null;
 }
 
+/**
+ * Every nickname the TV can name a player by: the seated players, then anyone the host kicked during the
+ * night (CLB-126), whose seat may already have left the table when their hand's result is on screen.
+ */
+export function tableNames(view: TableView): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const k of view.kickedNicknames) names.set(k.playerId, k.nickname);
+  for (const p of view.players) names.set(p.id, p.nickname);
+  return names;
+}
+
 /** What the TV shows for a won hand: the gold banner's lines and which cards lift (the rest dim). */
 export function winMoment(result: HandResultView, names: ReadonlyMap<string, string>): WinMoment {
   const showdown = result.endedBy === "showdown";
