@@ -4,7 +4,8 @@
   import { GameConnection, clearSession } from "../lib/connection";
   import { safeStorage } from "../lib/safeStorage";
   import { ServerClock } from "../lib/clock";
-  import { initialFx, trackFx } from "../lib/liveFx";
+  import { initialFx, liveIndex, trackFx } from "../lib/liveFx";
+  import { runOutFor, trackRunOut } from "./runOut";
   import { initialBetFx, trackBets } from "./betFx";
   import Game from "./Game.svelte";
   import GameOver from "./GameOver.svelte";
@@ -28,6 +29,8 @@
   let fx = $state.raw(initialFx);
   // Bets sliding to the pot when a betting round ends (CLB-110); a reload's snapshot doesn't replay it.
   let bets = $state.raw(initialBetFx);
+  // This hand's all-in run-out (CLB-118): its hands stay face up through the river, which comes without it.
+  let runOut = $state.raw<ReturnType<typeof trackRunOut>>(null);
 
   // Sound on the TV (CLB-114). Silent until the host's first click (browsers block sound before one).
   const savedSound = loadSoundSettings();
@@ -57,6 +60,9 @@
     fast: cssMs("--fx-fast", 250),
     sweep: cssMs("--fx-sweep", 600),
     winLift: cssMs("--fx-win-lift", 300),
+    runOutCard: cssMs("--fx-runout-card", 1000),
+    runOutFlip: cssMs("--fx-runout-flip", 700),
+    runOutGap: cssMs("--fx-runout-gap", 150),
   });
   // The last 5 seconds of a turn tick once a second, from the server's deadline (silent while paused).
   let lastTick: number | null = null;
@@ -81,13 +87,18 @@
       view = reduce(view, message);
       fx = trackFx(fx, message, view.game ? tableFxKeys(view.game, view.result, message.type === "tableView") : null);
       bets = trackBets(bets, message, view.game);
+      if (message.type === "tableView") runOut = trackRunOut(runOut, view.game);
+      const game = view.game;
+      const inRunOut = game !== null && runOutFor(runOut, game.handNumber) !== null;
       for (const cue of soundCues({
         prev: betsBefore.prev,
         next: message.type === "tableView" ? view.game : null,
         live: newLiveKeys(fxBefore, fx),
         sweepStarted: bets.sweep !== null && bets.sweep !== betsBefore.sweep,
+        runOut: inRunOut,
+        runOutRiver: inRunOut && game ? liveIndex(fx, game.handNumber, `board:${game.board.length - 1}`) : null,
         timings: timings(),
-      })) board.play(cue.sound, cue.delayMs);
+      })) board.play(cue.sound, cue.delayMs, cue.durationMs);
       if (message.type === "error" || message.type === "roomCreated") creating = false;
     });
     connection.connect();
@@ -137,6 +148,7 @@
   {#if view.game}
     <Game view={view.game} result={view.result} roomCode={view.roomCode ?? ""}
       {fx}
+      {runOut}
       sweep={bets.sweep}
       {clock}
       connected={live}

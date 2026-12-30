@@ -413,6 +413,13 @@ input:focus-visible {
   --fx-win-banner: 0.4s;
   --fx-win-fly: 0.7s;
   --fx-win-ring: 0.5s;
+  /* The all-in run-out (CLB-118): the ALL IN banner slams in and the other seats dim; each new board
+     card's whole effect (a 3px shake and a lift, then the slow flip at the end of it), and the gap
+     between the flop's cards. The showdown and the winner moment wait for the river's to finish. */
+  --fx-allin-banner: 0.5s;
+  --fx-runout-card: 1s;
+  --fx-runout-flip: 0.7s;
+  --fx-runout-gap: 0.15s;
 }
 
 /* A two-faced card: the front (the card's face, real text) and the back, turned away. Its faces fill it. */
@@ -469,6 +476,67 @@ input:focus-visible {
 @keyframes fx-appear {
   from {
     opacity: 0;
+  }
+}
+
+/* An all-in run-out board card (CLB-118), the deal-and-flip effect slowed down: it appears face down,
+   shakes 3px side to side, lifts, then flips slowly (the last --fx-runout-flip of it, 70%) as it settles.
+   Its faces fade in, not the card, as for .fx-drop-flip. */
+.fx-runout-card {
+  animation: fx-runout-card var(--fx-runout-card) linear backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-runout-gap));
+}
+.fx-runout-card > .fx-face {
+  animation: fx-appear var(--fx-fast) linear backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-runout-gap));
+}
+@keyframes fx-runout-card {
+  0% {
+    transform: perspective(var(--fx-perspective)) translate(0, 0) rotateY(180deg);
+  }
+  5% {
+    transform: perspective(var(--fx-perspective)) translate(calc(-3 * var(--s, 1px)), 0) rotateY(180deg);
+  }
+  10% {
+    transform: perspective(var(--fx-perspective)) translate(calc(3 * var(--s, 1px)), 0) rotateY(180deg);
+  }
+  15% {
+    transform: perspective(var(--fx-perspective)) translate(calc(-3 * var(--s, 1px)), 0) rotateY(180deg);
+  }
+  20% {
+    transform: perspective(var(--fx-perspective)) translate(calc(3 * var(--s, 1px)), 0) rotateY(180deg);
+  }
+  24% {
+    transform: perspective(var(--fx-perspective)) translate(0, 0) rotateY(180deg);
+  }
+  30% {
+    transform: perspective(var(--fx-perspective)) translate(0, calc(-18 * var(--s, 1px))) rotateY(180deg);
+    animation-timing-function: var(--fx-ease);
+  }
+  85% {
+    transform: perspective(var(--fx-perspective)) translate(0, calc(-18 * var(--s, 1px))) rotateY(0deg);
+  }
+  100% {
+    transform: perspective(var(--fx-perspective)) translate(0, 0) rotateY(0deg);
+  }
+}
+
+/* The run-out's ALL IN banner slams in: from 180% and invisible down to its size (scale, not transform,
+   so it adds to whatever places it). */
+.fx-slam {
+  animation: fx-slam var(--fx-allin-banner) cubic-bezier(0.3, 0, 0.4, 1) backwards;
+}
+@keyframes fx-slam {
+  0% {
+    scale: 1.8;
+    opacity: 0;
+  }
+  60% {
+    opacity: 1;
+  }
+  100% {
+    scale: 1;
+    opacity: 1;
   }
 }
 
@@ -600,6 +668,27 @@ input:focus-visible {
     fx-win-dim var(--fx-win-lift) ease-out backwards;
   animation-delay: calc(var(--fx-i, 0) * var(--fx-flop-gap)), var(--fx-win-lift-at, 0s);
 }
+.fx-runout-card.win-fx.win-lift {
+  animation:
+    fx-runout-card var(--fx-runout-card) linear backwards,
+    fx-win-lift var(--fx-win-lift) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-runout-gap)), var(--fx-win-lift-at, 0s);
+}
+.fx-runout-card.win-fx.win-dim {
+  animation: fx-runout-card var(--fx-runout-card) linear backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-runout-gap));
+}
+.fx-runout-card.win-fx.win-dim > .fx-face {
+  animation:
+    fx-appear var(--fx-fast) linear backwards,
+    fx-win-dim var(--fx-win-lift) ease-out backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-runout-gap)), var(--fx-win-lift-at, 0s);
+}
+/* A run-out hand's name comes with the showdown, once the river has flipped. */
+.fx-late {
+  animation: fx-appear var(--fx-fast) linear backwards;
+  animation-delay: var(--fx-win-lift-at, 0s);
+}
 .fx-flip-in.win-fx.win-lift {
   animation:
     fx-flip var(--fx-card) var(--fx-ease) backwards,
@@ -701,6 +790,10 @@ input:focus-visible {
     --fx-win-banner: 0s;
     --fx-win-fly: 0s;
     --fx-win-ring: 0s;
+    --fx-allin-banner: 0s;
+    --fx-runout-card: 0s;
+    --fx-runout-flip: 0s;
+    --fx-runout-gap: 0s;
   }
   /* Bets just disappear: no copy slides to the pot. The pot doesn't fly to the winner either. */
   .fx-sweep,
