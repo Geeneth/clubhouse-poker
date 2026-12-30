@@ -20,7 +20,9 @@ import {
   sliderStops,
   turnControls,
   phoneFxKeys,
+  applyResult,
 } from "./handState";
+import type { HandResultView } from "@clubhouse/server/protocol";
 
 function player(id: string, stack: number, bet = 0): TablePlayerView {
   return { id, nickname: id, seat: 0, stack, bet, status: "active", connected: true, kicked: false };
@@ -384,5 +386,79 @@ describe("warnBuzz (CLB-111)", () => {
     expect(myTurnKey(view({ legal }))).toBe("1:3");
     expect(myTurnKey(view({ toAct: "you" }))).toBeNull();
     expect(myTurnKey(view({ turnId: null }))).toBeNull();
+  });
+});
+
+describe("net result after a preflop all-in run-out (CLB-122)", () => {
+  type Table = PlayerView["table"];
+  function withTable(v: PlayerView, over: Partial<Table>): PlayerView {
+    return { ...v, table: { ...v.table, ...over } };
+  }
+  function result(handNumber: number, winners: { playerId: string; amount: number }[], returned: { playerId: string; amount: number }[] = []): HandResultView {
+    return { handNumber, endedBy: "showdown", board: [], pots: [{ amount: 198, winners }], winners, returned, revealed: [] };
+  }
+  const runOut: Table["runOut"] = { hands: [] };
+
+  it("case A: the hand's first view is already a preflop run-out (bets swept, pot 200): no false net line", () => {
+    // Ada (me) started with 99, Bob with 101; both all-in from the blinds, bets swept into the pot.
+    const first = withTable(view({ toAct: null, turnId: null }), {
+      handNumber: 2,
+      pot: 200,
+      currentBet: 0,
+      runOut,
+      players: [player("me", 0, 0), player("you", 0, 0)],
+    });
+    let s = applyView(emptyHand, first).state;
+    expect(s.startStack).toBeNull();
+    // After the river: Ada has 198, Bob got 2 back.
+    const done = withTable(first, { stage: "complete", street: "river", pot: 0, runOut: null, players: [player("me", 198, 0), player("you", 2, 0)] });
+    s = applyView(s, done).state;
+    s = applyResult(s, result(2, [{ playerId: "me", amount: 198 }]));
+    expect(s.result?.mine).toBeNull();
+    expect(s.result?.winners).toBe("Pot: You won 198");
+
+    // Bob's phone: before the fix it said "You won 2" after losing 99.
+    const bobFirst = { ...first, playerId: "you" };
+    let b = applyView(emptyHand, bobFirst).state;
+    expect(b.startStack).toBeNull();
+    b = applyView(b, { ...done, playerId: "you" }).state;
+    b = applyResult(b, result(2, [{ playerId: "me", amount: 198 }], [{ playerId: "you", amount: 2 }]));
+    expect(b.result?.mine).toBeNull();
+  });
+
+  it("case B: a reload mid-run-out (fresh state, stacks 0, pot 2000) shows no false net line", () => {
+    const mid = withTable(view({ toAct: null, turnId: null }), {
+      pot: 2000,
+      currentBet: 0,
+      runOut,
+      players: [player("me", 0, 0), player("you", 0, 0)],
+    });
+    for (const id of ["me", "you"]) {
+      let s = applyView(emptyHand, { ...mid, playerId: id }).state;
+      expect(s.startStack).toBeNull();
+      const end = withTable(mid, { stage: "complete", street: "river", pot: 0, runOut: null, players: [player("me", 2000, 0), player("you", 0, 0)] });
+      s = applyView(s, { ...end, playerId: id }).state;
+      s = applyResult(s, result(1, [{ playerId: "me", amount: 2000 }]));
+      // Before the fix: "You won 2000" for the winner and "You broke even" for the busted loser.
+      expect(s.result?.mine).toBeNull();
+    }
+  });
+
+  it("a completed preflop hand seen first (stage complete, pot 0) records no starting stack", () => {
+    const done = withTable(view({ toAct: null, turnId: null }), { stage: "complete", players: [player("me", 1010, 0), player("you", 990, 0)] });
+    expect(applyView(emptyHand, done).state.startStack).toBeNull();
+  });
+
+  it("a hand first seen in preflop betting with an empty pot still shows the net result", () => {
+    // me: stack 980 + bet 10 = started with 990.
+    let s = applyView(emptyHand, view({ legal })).state;
+    expect(s.startStack).toEqual({ handNumber: 1, stack: 990 });
+    // Later in the same hand the pot fills; the starting stack is kept.
+    s = applyView(s, withTable(view({ toAct: "you" }), { street: "flop", pot: 40, players: [player("me", 970, 0), player("you", 970, 0)] })).state;
+    expect(s.startStack).toEqual({ handNumber: 1, stack: 990 });
+    const end = withTable(view({ toAct: null, turnId: null }), { stage: "complete", street: "flop", pot: 0, players: [player("me", 1010, 0), player("you", 970, 0)] });
+    s = applyView(s, end).state;
+    s = applyResult(s, result(1, [{ playerId: "me", amount: 40 }]));
+    expect(s.result?.mine).toEqual({ outcome: "won", text: "You won 20" });
   });
 });
