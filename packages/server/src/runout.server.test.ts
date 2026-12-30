@@ -438,4 +438,27 @@ describe("an all-in run-out is paced by the server (CLB-117)", () => {
     expect(over.standings.reduce((s, x) => s + x.chips, 0)).toBe(2000);
     assertNothingHiddenWasSent(g, viewers(g));
   });
+
+  test("ending the night mid run-out with the loser's rebuy unused never tells the TV it waits for a rebuy (CLB-123)", async () => {
+    const g = await started(["Ada", "Bob"]);
+    await play(g, { type: "allIn" });
+    await play(g, { type: "call" });
+    await hostSees(g.host, (t) => t.runOut !== null);
+    const stacks = g.store.getRoom(g.roomCode)!.hand!.hand.players.map((p) => p.stack);
+    expect([...stacks].sort((a, b) => a - b)).toEqual([0, 2000]);
+    const from = g.host.received.length;
+    g.host.send({ type: "endNight" });
+    await g.host.until((cl) => cl.last("gameOver") !== undefined);
+    const sent = g.host.received.slice(from).filter((m): m is Msg<"tableView"> => m.type === "tableView");
+    expect(sent.length).toBeGreaterThan(0);
+    for (const m of sent) expect(m.view.waitingForRebuy).toBe(false);
+    expect(g.store.getRoom(g.roomCode)).toMatchObject({ phase: "over", waitingForRebuy: false });
+
+    g.host.ws.terminate();
+    await settle();
+    const tv = await connect();
+    tv.send({ type: "reconnect", roomCode: g.roomCode, token: g.hostToken });
+    await tv.until((cl) => cl.last("gameOver") !== undefined);
+    expect(tv.last("tableView")!.view.waitingForRebuy).toBe(false);
+  });
 });
