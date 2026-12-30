@@ -94,7 +94,7 @@ describe("which sound each game event asks for", () => {
     expect(turn.filter((c) => c.sound === "flip")).toEqual([{ sound: "flip", delayMs: 400 }]);
   });
 
-  test("a bet or raise sets chips down; a call doesn't", () => {
+  test("a bet or raise sets chips down; a call sets them down quieter (CLB-126)", () => {
     const t = table();
     t.send(tv(view({ street: "flop", board: [card(2), card(3), card(4)], toAct: "a" })));
     const bet = t.send(tv(view({ street: "flop", board: [card(2), card(3), card(4)], toAct: "b", turnId: 2, currentBet: 10, players: [player("a", { bet: 10, stack: 90 }), player("b"), player("c")] })));
@@ -102,7 +102,39 @@ describe("which sound each game event asks for", () => {
     const raise = t.send(tv(view({ street: "flop", board: [card(2), card(3), card(4)], toAct: "c", turnId: 3, currentBet: 30, players: [player("a", { bet: 10, stack: 90 }), player("b", { bet: 30, stack: 70 }), player("c")] })));
     expect(names(raise)).toEqual(["chips"]);
     const call = t.send(tv(view({ street: "flop", board: [card(2), card(3), card(4)], toAct: "a", turnId: 4, currentBet: 30, players: [player("a", { bet: 10, stack: 90 }), player("b", { bet: 30, stack: 70 }), player("c", { bet: 30, stack: 70 })] })));
-    expect(names(call)).toEqual([]);
+    expect(names(call)).toEqual(["call"]);
+    expect(SOUND_LEVEL.call).toBe("soft");
+  });
+
+  test("a call that ends the betting round sounds too, before its bets clatter to the pot (CLB-126)", () => {
+    const t = table();
+    t.send(tv(view({ toAct: "b", currentBet: 10, players: [player("a", { bet: 10, stack: 90 }), player("b", { bet: 2, stack: 98 }), player("c", { status: "folded" })] })));
+    const cues = t.send(tv(view({ street: "flop", board: [card(2), card(3), card(4)], pot: 20, toAct: "b", turnId: 2, players: [player("a", { stack: 90 }), player("b", { stack: 90 }), player("c", { status: "folded" })] })));
+    expect(names(cues)).toEqual(["call", "flip", "flip", "flip", "clatter"]);
+  });
+
+  test("a call for the rest of the stack (all in) is a call; a fold, a check or a raise is not", () => {
+    const flop = { street: "flop" as const, board: [card(2), card(3), card(4)] };
+    const facing = view({ ...flop, toAct: "b", currentBet: 50, players: [player("a", { bet: 50, stack: 50 }), player("b", { stack: 30 }), player("c")] });
+    const after = (b: Partial<TablePlayerView>, over: Partial<TableView> = {}) =>
+      view({ ...flop, toAct: "c", turnId: 2, currentBet: 50, players: [player("a", { bet: 50, stack: 50 }), player("b", b), player("c")], ...over });
+    const cuesFor = (next: TableView) => {
+      const t = table();
+      t.send(tv(facing));
+      return names(t.send(tv(next)));
+    };
+    expect(cuesFor(after({ bet: 30, stack: 0, status: "allIn" }))).toEqual(["call"]);
+    expect(cuesFor(after({ status: "folded" }))).toEqual([]);
+    expect(cuesFor(after({ bet: 30, stack: 0 }, { currentBet: 50, toAct: "b", turnId: 1 }))).not.toContain("call");
+    // A raise is chips, never also a call.
+    const raise = view({ ...flop, toAct: "c", turnId: 2, currentBet: 100, players: [player("a", { bet: 50, stack: 50 }), player("b", { bet: 100, stack: 100 }), player("c")] });
+    const t = table();
+    t.send(tv(view({ ...flop, toAct: "b", currentBet: 50, players: [player("a", { bet: 50, stack: 50 }), player("b", { stack: 200 }), player("c")] })));
+    expect(names(t.send(tv(raise)))).toEqual(["chips"]);
+    // A check (nothing to call) taps, never calls.
+    const c2 = table();
+    c2.send(tv(view({ ...flop, toAct: "a" })));
+    expect(names(c2.send(tv(view({ ...flop, toAct: "b", turnId: 2 }))))).toEqual(["check"]);
   });
 
   test("a check is two knuckle taps", () => {
@@ -154,8 +186,13 @@ describe("which sound each game event asks for", () => {
       returned: [],
     } as unknown as HandResultView;
     const cues = t.send({ type: "handResult", result });
+    // Each hand snaps as it starts to flip, 250ms apart (CLB-126).
     // Two hands flip 250ms apart, each taking 400ms: 650ms, then the 300ms lift.
-    expect(cues).toEqual([{ sound: "win", delayMs: 950 }]);
+    expect(cues).toEqual([
+      { sound: "flip", delayMs: 0 },
+      { sound: "flip", delayMs: 250 },
+      { sound: "win", delayMs: 950 },
+    ]);
     expect(SOUND_LEVEL.win).toBe("big");
   });
 
@@ -196,7 +233,7 @@ describe("which sound each game event asks for", () => {
     expect(SOUND_LEVEL.drumroll).toBe("big");
     expect(SOUND_LEVEL.hit).toBe("big");
     const soft = Object.entries(SOUND_LEVEL).filter(([, l]) => l === "soft").map(([n]) => n).sort();
-    expect(soft).toEqual(["bell", "check", "chips", "clatter", "deal", "flip", "tick"]);
+    expect(soft).toEqual(["bell", "call", "check", "chips", "clatter", "deal", "flip", "tick"]);
   });
 });
 
@@ -237,6 +274,15 @@ describe("the all-in run-out (CLB-118)", () => {
     expect(names(turn).filter((n) => n === "drumroll")).toHaveLength(1);
     // Nothing is left after the river, so no roll.
     expect(names(river)).not.toContain("drumroll");
+  });
+
+  test("the hands still in snap as they flip face up at the run-out's start, and never again (CLB-126)", () => {
+    const { start, flop, river, win } = runOut();
+    expect(start.filter((c) => c.sound === "flip")).toEqual([{ sound: "flip", delayMs: 0 }, { sound: "flip", delayMs: 250 }]);
+    // The flop's snaps are its three board cards; the result flips no hand again.
+    expect(names(flop).filter((n) => n === "flip")).toHaveLength(3);
+    expect(names(river).filter((n) => n === "flip")).toHaveLength(1);
+    expect(names(win)).not.toContain("flip");
   });
 
   test("each street's cards snap as they start their slow flip, and a hit lands with the last one", () => {

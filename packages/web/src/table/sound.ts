@@ -6,6 +6,8 @@
 //   Card dealt                 quick card snap, one per card        soft   ("deal")
 //   Board card flips           slightly heavier snap                soft   ("flip")
 //   Bet or raise               a few chips set down                 soft   ("chips")
+//   Call                       the same, a little quieter           soft   ("call", CLB-126)
+//   Showdown hand flips        the board's snap, one per hand       soft   ("flip", CLB-126)
 //   Check                      two knuckle taps                     soft   ("check")
 //   Bets to the pot            short chip clatter                   soft   ("clatter")
 //   Last 5 seconds of a turn   quiet tick each second               soft   ("tick")
@@ -25,13 +27,14 @@ import type { FxState } from "../lib/liveFx";
 import { winStart } from "./gameState";
 import { RUN_OUT_FX_KEY, runOutWait } from "./runOut";
 
-export type SoundName = "deal" | "flip" | "chips" | "check" | "clatter" | "tick" | "win" | "bell" | "drumroll" | "hit";
+export type SoundName = "deal" | "flip" | "chips" | "call" | "check" | "clatter" | "tick" | "win" | "bell" | "drumroll" | "hit";
 
 /** How loud each sound is: short and soft, with the two big ones (winner, all-in run-out) louder. */
 export const SOUND_LEVEL: Readonly<Record<SoundName, "soft" | "big">> = {
   deal: "soft",
   flip: "soft",
   chips: "soft",
+  call: "soft",
   check: "soft",
   clatter: "soft",
   tick: "soft",
@@ -122,6 +125,12 @@ export function soundCues(input: SoundInput): SoundCue[] {
     if (before && after && moved && after.status === "active" && after.stack === before.stack && before.bet === prev.currentBet) {
       cues.push({ sound: "check", delayMs: 0 });
     }
+    // A call (CLB-126): facing a bet, they are still in and didn't raise, and the turn moved on. A call that
+    // ends the round has already gone to the pot (or the hand is over), so it is told from the player, not a pill.
+    const raised = after !== undefined && after.bet > prev.currentBet;
+    if (before && after && moved && before.bet < prev.currentBet && !raised && (after.status === "active" || after.status === "allIn") && !after.kicked) {
+      cues.push({ sound: "call", delayMs: 0 });
+    }
   }
 
   let liveFlips = 0;
@@ -145,10 +154,14 @@ export function soundCues(input: SoundInput): SoundCue[] {
         }
         break;
       case "show":
+        // A hand flipping face up at showdown (or as a run-out starts): the board's snap as it starts to
+        // turn over. The seats flip one after another, --fx-fast apart (CLB-126).
+        cues.push({ sound: "flip", delayMs: index * t.fast });
         liveFlips++;
         break;
       case "bet": {
-        // A bet or a raise: a new amount above what was to call. Blinds posted with a new deal, and calls, are silent.
+        // A bet or a raise: a new amount above what was to call. Blinds posted with a new deal are silent; a
+        // call is told from the player above.
         const amount = Number(parts[3]);
         if (sameHand && amount > prev.currentBet) cues.push({ sound: "chips", delayMs: 0 });
         break;

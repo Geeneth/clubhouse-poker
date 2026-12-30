@@ -1,5 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
-import { LEVEL_GAIN, masterGain, SoundBoard, SYNTHS, type AudioOut, type Synth } from "./audio";
+import { CALL_SHARE, LEVEL_GAIN, masterGain, SoundBoard, SYNTHS, type AudioOut, type Synth } from "./audio";
 import type { SoundName } from "../table/sound";
 
 /** A faked audio output: enough of an AudioContext for the sounds, recording every node made. */
@@ -124,6 +124,28 @@ describe("the TV's sound output", () => {
       expect(() => SYNTHS[name](ctx as unknown as AudioOut, ctx.destination as unknown as AudioNode, 0, 0.5, 800), name).not.toThrow();
       expect(made.length, name).toBeGreaterThan(0);
     }
+  });
+
+  test("a call is a bet's chips set down, a little quieter (CLB-126)", () => {
+    /** The loudest point of every envelope a synth builds, at gain 1. */
+    const peaks = (name: SoundName) => {
+      const ctx = fakeContext().ctx;
+      const gains: { gain: { exponentialRampToValueAtTime: ReturnType<typeof vi.fn> } }[] = [];
+      const createGain = ctx.createGain;
+      ctx.createGain = () => {
+        const g = createGain();
+        gains.push(g as never);
+        return g;
+      };
+      SYNTHS[name](ctx as unknown as AudioOut, ctx.destination as unknown as AudioNode, 0, 1);
+      return gains.map((g) => Math.max(...g.gain.exponentialRampToValueAtTime.mock.calls.map((c) => c[0] as number)));
+    };
+    const chips = peaks("chips");
+    const call = peaks("call");
+    expect(call).toHaveLength(chips.length);
+    expect(CALL_SHARE).toBeGreaterThan(0.4);
+    expect(CALL_SHARE).toBeLessThan(1);
+    call.forEach((p, i) => expect(p).toBeCloseTo(chips[i]! * CALL_SHARE));
   });
 
   test("master gain is the volume, clamped, and 0 when muted", () => {

@@ -17,6 +17,8 @@ export type Synth = (ctx: AudioOut, out: AudioNode, t: number, gain: number, dur
 
 /** How loud a soft and a big sound are, before the volume slider. */
 export const LEVEL_GAIN = { soft: 0.35, big: 0.8 } as const;
+/** A call's chips, as a share of a bet's: the same sound, a little quieter (CLB-126). */
+export const CALL_SHARE = 0.6;
 
 // ---- The sounds. Each is a few oscillators or bursts of filtered noise with a quick fade.
 
@@ -91,6 +93,8 @@ export const SYNTHS: Readonly<Record<SoundName, Synth>> = {
   chips: (ctx, out, t, g) => {
     [0, 0.045, 0.085].forEach((d, i) => burst(ctx, out, t + d, g * (1 - i * 0.2), 4200 + i * 500, 6, 0.04));
   },
+  // Call (CLB-126): the same chips set down, a little quieter.
+  call: (ctx, out, t, g, durationMs) => SYNTHS.chips(ctx, out, t, g * CALL_SHARE, durationMs),
   // Check: two knuckle taps on the felt.
   check: (ctx, out, t, g) => {
     for (const d of [0, 0.13]) {
