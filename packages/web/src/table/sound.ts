@@ -127,7 +127,11 @@ export function soundCues(input: SoundInput): SoundCue[] {
     const before = prev.players.find((p) => p.id === prev.toAct);
     const after = next.players.find((p) => p.id === prev.toAct);
     const moved = next.toAct !== prev.toAct || next.street !== prev.street || next.stage !== prev.stage;
-    if (before && after && moved && after.status === "active" && after.stack === before.stack && before.bet === prev.currentBet) {
+    // While betting goes on, no chips put in means the stack is unchanged. A check that ends the hand
+    // (CLB-129) comes with the payout, so a win or a split grows the stack: there, nothing owed is enough.
+    const putNothing = before !== undefined && after !== undefined &&
+      (next.stage === "betting" ? after.stack === before.stack : after.stack >= before.stack);
+    if (before && after && moved && after.status === "active" && putNothing && before.bet === prev.currentBet) {
       cues.push({ sound: "check", delayMs: 0 });
     }
     // A call (CLB-126): facing a bet, they are still in, and the turn moved on. A call that ends the round
