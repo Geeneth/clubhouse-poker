@@ -117,19 +117,34 @@ export function soundCues(input: SoundInput): SoundCue[] {
     cues.push({ sound: "bell", delayMs: 0 });
   }
 
+  // A kick (CLB-128) can move the turn on or end the hand, but the player whose turn it was did nothing.
+  const kick = sameHand && next.kickedNicknames.length > prev.kickedNicknames.length;
+  /** A raise told from the player's chips, for when no bet pill shows it (the round closed and swept it). */
+  let sweptRaise = false;
+
   // A check: the player whose turn it was is still in, put in no chips, and the turn moved on.
-  if (sameHand && prev.stage === "betting" && prev.toAct !== null && prev.paused === next.paused) {
+  if (sameHand && !kick && prev.stage === "betting" && prev.toAct !== null && prev.paused === next.paused) {
     const before = prev.players.find((p) => p.id === prev.toAct);
     const after = next.players.find((p) => p.id === prev.toAct);
     const moved = next.toAct !== prev.toAct || next.street !== prev.street || next.stage !== prev.stage;
     if (before && after && moved && after.status === "active" && after.stack === before.stack && before.bet === prev.currentBet) {
       cues.push({ sound: "check", delayMs: 0 });
     }
-    // A call (CLB-126): facing a bet, they are still in and didn't raise, and the turn moved on. A call that
-    // ends the round has already gone to the pot (or the hand is over), so it is told from the player, not a pill.
-    const raised = after !== undefined && after.bet > prev.currentBet;
-    if (before && after && moved && before.bet < prev.currentBet && !raised && (after.status === "active" || after.status === "allIn") && !after.kicked) {
-      cues.push({ sound: "call", delayMs: 0 });
+    // A call (CLB-126): facing a bet, they are still in, and the turn moved on. A call that ends the round
+    // has already gone to the pot (or the hand is over), so it is told from the player, not a pill.
+    const stillIn = after !== undefined && (after.status === "active" || after.status === "allIn") && !after.kicked;
+    if (before && after && moved && stillIn && before.bet < prev.currentBet) {
+      if (next.stage === "betting") {
+        // The hand isn't paid out yet, so the chips they put in tell a call from a raise (CLB-128): up to
+        // the amount to call (less if that was all they had) is a call, more is a raise, none is no action.
+        const put = before.stack - after.stack;
+        const toCall = prev.currentBet - before.bet;
+        if (put > 0 && put <= toCall) cues.push({ sound: "call", delayMs: 0 });
+        else if (put > toCall) sweptRaise = true;
+      } else if (after.bet <= prev.currentBet) {
+        // The hand is over and paid out, so their stack includes what they won: told from the bet instead.
+        cues.push({ sound: "call", delayMs: 0 });
+      }
     }
   }
 
@@ -168,6 +183,9 @@ export function soundCues(input: SoundInput): SoundCue[] {
       }
     }
   }
+
+  // A raise whose pill was swept (or never shown) still sets chips down, once.
+  if (sweptRaise && !cues.some((c) => c.sound === "chips")) cues.push({ sound: "chips", delayMs: 0 });
 
   // The all-in run-out: a hit as the street's last card lands face up, and a drum roll under the pause
   // while more streets are to come (from the run-out's start, or from each street).
