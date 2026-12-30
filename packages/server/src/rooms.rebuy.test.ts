@@ -277,3 +277,76 @@ describe("the chip leader is kicked while the night waits for a rebuy (CLB-119)"
     expect(dealt.hand!.hand.players.map((p) => p.id).sort()).toEqual([first, second].sort());
   });
 });
+
+/**
+ * Three players; the night ends up waiting for a rebuy with one leader and both others busted, neither
+ * rebought yet. `sameHand`: both busted in hand 1. Otherwise one busted in hand 1 (sitting out hand 2)
+ * and the other in hand 2.
+ */
+function bothBustedWaiting(sameHand: boolean) {
+  for (let seed = 1; seed < 500; seed++) {
+    const g = started(3, seed);
+    shoveOut(g.store, g.code);
+    const firstOut = g.store.getRoom(g.code)!.hand!.hand.players.filter((p) => p.stack === 0).map((p) => p.id);
+    if (firstOut.length !== (sameHand ? 2 : 1)) continue;
+    let o = g.store.nextHand(g.code);
+    if (!sameHand) {
+      if (o.waitingForRebuy) continue;
+      shoveOut(g.store, g.code);
+      o = g.store.nextHand(g.code);
+    }
+    const r = g.store.getRoom(g.code)!;
+    if (!o.waitingForRebuy || r.busted.length !== 2 || r.rebuyable.length !== 2) continue;
+    const leader = r.table!.seats.find((s) => s !== null && s.stack > 0)!.id;
+    const laterOut = r.busted.find((id) => !firstOut.includes(id));
+    return { ...g, leader, earlier: sameHand ? null : firstOut[0]!, later: laterOut ?? null, busted: [...r.busted] };
+  }
+  throw new Error("no seed found");
+}
+
+describe("views after a rebuy while the night waits for one (CLB-120)", () => {
+  test("a player who busted in the finished hand and rebuys shows their new stack, not all-in for 0", () => {
+    const { store, code, ids, leader, busted } = bothBustedWaiting(true);
+    const [alice, bob] = busted as [string, string];
+    // The ticket's steps: the chip leader is kicked, then Alice rebuys while Bob can still rebuy.
+    store.kickPlayer(code, leader);
+    expect(store.rebuy(code, alice)).toEqual({ dealt: false });
+    const room = store.getRoom(code)!;
+    expect(room.waitingForRebuy).toBe(true);
+    expect(room.table!.seats.find((s) => s?.id === alice)!.stack).toBe(100);
+
+    const tv = tableView(room, everyone(ids))!;
+    const pv = playerView(room, alice, everyone(ids))!;
+    expect(pv).toMatchObject({ busted: false, canRebuy: false, rebuyPending: false });
+    for (const players of [tv.players, pv.table.players]) {
+      expect(players.find((p) => p.id === alice)).toMatchObject({ stack: 100, bet: 0, status: "active" });
+      // Bob hasn't rebought: still 0 chips, as he lost them in the finished hand.
+      expect(players.find((p) => p.id === bob)).toMatchObject({ stack: 0, status: "allIn" });
+    }
+  });
+
+  test("a player who busted in an earlier hand and rebuys is no longer shown out", () => {
+    const { store, code, ids, leader, earlier, later } = bothBustedWaiting(false);
+    const before = tableView(store.getRoom(code)!, everyone(ids))!;
+    expect(before.players.find((p) => p.id === earlier)).toMatchObject({ stack: 0, status: "out" });
+
+    store.kickPlayer(code, leader);
+    expect(store.rebuy(code, earlier!)).toEqual({ dealt: false });
+    const room = store.getRoom(code)!;
+    expect(room.waitingForRebuy).toBe(true);
+
+    const tv = tableView(room, everyone(ids))!;
+    const pv = playerView(room, later!, everyone(ids))!;
+    for (const players of [tv.players, pv.table.players]) {
+      expect(players.find((p) => p.id === earlier)).toMatchObject({ stack: 100, bet: 0, status: "active" });
+      expect(players.find((p) => p.id === later)).toMatchObject({ stack: 0, status: "allIn" });
+    }
+  });
+
+  test("every seat's stack matches the table while waiting", () => {
+    const { store, code, ids } = bothBustedWaiting(false);
+    const room = store.getRoom(code)!;
+    const tv = tableView(room, everyone(ids))!;
+    for (const s of room.table!.seats) if (s) expect(tv.players.find((p) => p.id === s.id)!.stack).toBe(s.stack);
+  });
+});
