@@ -22,7 +22,7 @@
 // Like the effects, only what is seen live makes a sound: what the screen shows when it opens or comes
 // back (a reload's snapshot) is silent, because the live-effects tracker and the bets tracker both
 // treat it as the baseline.
-import { RUN_OUT_STREET_MS, type TableView } from "@clubhouse/server/protocol";
+import { RUN_OUT_STREET_MS, type HandResultView, type TablePlayerView, type TableView } from "@clubhouse/server/protocol";
 import type { FxState } from "../lib/liveFx";
 import { winStart } from "./gameState";
 import { RUN_OUT_FX_KEY, runOutWait } from "./runOut";
@@ -101,6 +101,10 @@ export interface SoundInput {
    * null if it hasn't arrived live. The result comes just after the river, so the winner waits for its flip.
    */
   readonly runOutRiver?: number | null;
+  /** The hand's result, if this message is it. */
+  readonly result?: HandResultView | null;
+  /** trackHandEnd() before this message: how the hand ended, so its result can tell a call from a raise. */
+  readonly handEnd?: HandEnd | null;
   readonly timings: SoundTimings;
 }
 
@@ -117,40 +121,35 @@ export function soundCues(input: SoundInput): SoundCue[] {
     cues.push({ sound: "bell", delayMs: 0 });
   }
 
-  // A kick (CLB-128) can move the turn on or end the hand, but the player whose turn it was did nothing.
-  const kick = sameHand && next.kickedNicknames.length > prev.kickedNicknames.length;
   /** A raise told from the player's chips, for when no bet pill shows it (the round closed and swept it). */
   let sweptRaise = false;
 
-  // A check: the player whose turn it was is still in, put in no chips, and the turn moved on.
-  if (sameHand && !kick && prev.stage === "betting" && prev.toAct !== null && prev.paused === next.paused) {
-    const before = prev.players.find((p) => p.id === prev.toAct);
-    const after = next.players.find((p) => p.id === prev.toAct);
-    const moved = next.toAct !== prev.toAct || next.street !== prev.street || next.stage !== prev.stage;
+  const acted = sameHand ? actor(prev, next) : null;
+  if (acted && prev && next) {
+    const { before, after } = acted;
+    // A check: the player whose turn it was is still in, put in no chips, and the turn moved on.
     // While betting goes on, no chips put in means the stack is unchanged. A check that ends the hand
     // (CLB-129) comes with the payout, so a win or a split grows the stack: there, nothing owed is enough.
-    const putNothing = before !== undefined && after !== undefined &&
-      (next.stage === "betting" ? after.stack === before.stack : after.stack >= before.stack);
-    if (before && after && moved && after.status === "active" && putNothing && before.bet === prev.currentBet) {
+    const putNothing = next.stage === "betting" ? after.stack === before.stack : after.stack >= before.stack;
+    if (after.status === "active" && putNothing && before.bet === prev.currentBet) {
       cues.push({ sound: "check", delayMs: 0 });
     }
     // A call (CLB-126): facing a bet, they are still in, and the turn moved on. A call that ends the round
-    // has already gone to the pot (or the hand is over), so it is told from the player, not a pill.
-    const stillIn = after !== undefined && (after.status === "active" || after.status === "allIn") && !after.kicked;
-    if (before && after && moved && stillIn && before.bet < prev.currentBet) {
-      if (next.stage === "betting") {
-        // The hand isn't paid out yet, so the chips they put in tell a call from a raise (CLB-128): up to
-        // the amount to call (less if that was all they had) is a call, more is a raise, none is no action.
-        const put = before.stack - after.stack;
-        const toCall = prev.currentBet - before.bet;
-        if (put > 0 && put <= toCall) cues.push({ sound: "call", delayMs: 0 });
-        else if (put > toCall) sweptRaise = true;
-      } else if (after.bet <= prev.currentBet) {
-        // The hand is over and paid out, so their stack includes what they won: told from the bet instead.
-        cues.push({ sound: "call", delayMs: 0 });
-      }
+    // has already gone to the pot, so it is told from the player, not a pill. A call or raise that ends
+    // the hand is told when the hand's result comes, just after this view (see closingCue).
+    if (stillIn(after) && before.bet < prev.currentBet && next.stage === "betting") {
+      // The hand isn't paid out yet, so the chips they put in tell a call from a raise (CLB-128): up to
+      // the amount to call (less if that was all they had) is a call, more is a raise, none is no action.
+      const put = before.stack - after.stack;
+      const toCall = prev.currentBet - before.bet;
+      if (put > 0 && put <= toCall) cues.push({ sound: "call", delayMs: 0 });
+      else if (put > toCall) sweptRaise = true;
     }
   }
+
+  // A call or a raise that ended the hand, now that its result says which it was (CLB-130).
+  const closing = input.result && input.handEnd ? closingCue(input.handEnd, input.result) : null;
+  if (closing) cues.push({ sound: closing, delayMs: 0 });
 
   let liveFlips = 0;
   /** The last board card's place in its batch, in a run-out (for the hit and the winner's wait). */
@@ -208,6 +207,51 @@ export function soundCues(input: SoundInput): SoundCue[] {
     cues.push({ sound: "win", delayMs: winStart(liveFlips, t.card, t.fast, t.sweep, after) + t.winLift });
   }
   return cues;
+}
+
+/** The player whose turn it was, before and after this view, if they acted: the turn moved on, and not because of a kick or a pause. */
+function actor(prev: TableView, next: TableView): { readonly before: TablePlayerView; readonly after: TablePlayerView } | null {
+  // A kick (CLB-128) can move the turn on or end the hand, but the player whose turn it was did nothing.
+  if (prev.handNumber !== next.handNumber || next.kickedNicknames.length > prev.kickedNicknames.length) return null;
+  if (prev.stage !== "betting" || prev.toAct === null || prev.paused !== next.paused) return null;
+  const moved = next.toAct !== prev.toAct || next.street !== prev.street || next.stage !== prev.stage;
+  const before = prev.players.find((p) => p.id === prev.toAct);
+  const after = next.players.find((p) => p.id === prev.toAct);
+  return moved && before && after ? { before, after } : null;
+}
+
+const stillIn = (p: TablePlayerView): boolean => (p.status === "active" || p.status === "allIn") && !p.kicked;
+
+/** The live view just before a hand was paid out, and the paid-out view, kept until its result comes (trackHandEnd). */
+export interface HandEnd {
+  readonly before: TableView;
+  readonly ended: TableView;
+}
+
+/**
+ * Remember the last action of a hand: the view it was taken from and the paid-out view it led to. A finished
+ * hand's view can't tell a call from a raise (the stacks include the payout, and a raise nobody could answer
+ * comes back to the raiser), so the sound waits for the hand's result, sent just after. A reconnect forgets it,
+ * so the snapshot it brings stays silent.
+ */
+export function trackHandEnd(state: HandEnd | null, message: { readonly type: string }, prev: TableView | null, next: TableView | null): HandEnd | null {
+  if (message.type !== "tableView") return message.type === "handResult" || message.type === "reconnected" ? null : state;
+  if (prev !== null && next !== null && prev.handNumber === next.handNumber && prev.stage === "betting" && next.stage === "complete") {
+    return { before: prev, ended: next };
+  }
+  return next !== null && state !== null && next.stage === "complete" && next.handNumber === state.ended.handNumber ? state : null;
+}
+
+/**
+ * The sound for a call or raise that ended the hand (CLB-130), told from its result: a raise nobody could
+ * answer (everyone else all in or folded) gets its uncalled chips back, a call never does.
+ */
+function closingCue(end: HandEnd, result: HandResultView): "call" | "chips" | null {
+  const { before: prev, ended } = end;
+  if (result.handNumber !== ended.handNumber) return null;
+  const acted = actor(prev, ended);
+  if (!acted || !stillIn(acted.after) || acted.before.bet >= prev.currentBet) return null;
+  return result.returned.some((r) => r.playerId === prev.toAct && r.amount > 0) ? "chips" : "call";
 }
 
 /** The last seconds of a turn that tick, once a second. */
