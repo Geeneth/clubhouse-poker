@@ -44,9 +44,23 @@ export const NEXT_HAND_DELAY_MS = 3000;
  */
 export const NEXT_HAND_DELAY_PER_EXTRA_HAND_MS = 300;
 
-/** The pause before the next deal after a hand that showed `shownHands` hands (0 for a fold win), in ms. */
-export function nextHandDelay(shownHands: number): number {
-  return NEXT_HAND_DELAY_MS + Math.max(0, shownHands - 2) * NEXT_HAND_DELAY_PER_EXTRA_HAND_MS;
+/**
+ * The extra pause after a hand that ended in an all-in run-out, in ms (CLB-126). There the TV's winner
+ * moment waits for the river's slow flip, so it ends about 2.9s after the result: one more second keeps
+ * it at least 0.5s clear of the next deal.
+ */
+export const NEXT_HAND_DELAY_AFTER_RUN_OUT_MS = 1000;
+
+/**
+ * The pause before the next deal after a hand that showed `shownHands` hands (0 for a fold win), in ms,
+ * and `runOut` if it ended in an all-in run-out.
+ */
+export function nextHandDelay(shownHands: number, runOut = false): number {
+  return (
+    NEXT_HAND_DELAY_MS +
+    Math.max(0, shownHands - 2) * NEXT_HAND_DELAY_PER_EXTRA_HAND_MS +
+    (runOut ? NEXT_HAND_DELAY_AFTER_RUN_OUT_MS : 0)
+  );
 }
 /** How long a room lives after its last connection (table screen or phone) closes, in ms (CLB-64). */
 export const ROOM_EXPIRY_MS = 60 * 60 * 1000;
@@ -110,7 +124,7 @@ export interface StartServerOptions {
   readonly store?: RoomStore;
   /**
    * Milliseconds between a hand ending and the next one starting, the same after every hand. Defaults
-   * to nextHandDelay(hands shown at showdown); tests pass a fixed one.
+   * to nextHandDelay(hands shown at showdown, whether it was an all-in run-out); tests pass a fixed one.
    */
   readonly nextHandDelayMs?: number;
   /** Clock and timers. Defaults to realClock. */
@@ -382,7 +396,7 @@ export function startServer(options: StartServerOptions = {}): Promise<RunningSe
     if (result) {
       const message: ServerMessage = { type: "handResult", result };
       for (const [ws, conn] of connections) if (conn.roomCode === room.code) send(ws, message);
-      scheduleNextHand(room.code, fixedNextHandDelayMs ?? nextHandDelay(result.revealed.length));
+      scheduleNextHand(room.code, fixedNextHandDelayMs ?? nextHandDelay(result.revealed.length, room.hand.runOut !== null));
     }
     syncTurnTimer(room.code);
   };
