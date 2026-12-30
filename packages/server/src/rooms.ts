@@ -1017,8 +1017,9 @@ export class RoomStore {
     room.runOutBoard = null;
     room.turn = null;
     room.pausedAt = null;
-    // Rebuys end with the night: a finished room never waits for one (CLB-123).
+    // Rebuys end with the night: a finished room never waits for one (CLB-123) or holds one pending (CLB-125).
     room.waitingForRebuy = false;
+    room.pendingRebuys = [];
     room.gameOver = { ...how, standings: finalStandings(room, table, room.busts, room.kicked) };
   }
 
