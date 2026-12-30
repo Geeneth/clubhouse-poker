@@ -18,10 +18,13 @@
     clearError,
     clearResult,
     emptyHand,
+    phoneFxKeys,
     rebuyMessage,
     standingsFor,
   } from "./handState";
   import { GameConnection } from "../lib/connection";
+  import { safeStorage } from "../lib/safeStorage";
+  import { initialFx, trackFx } from "../lib/liveFx";
   import { SCREEN_TITLES } from "../screens";
   import {
     RATE_LIMIT_COOLDOWN_MS,
@@ -37,17 +40,21 @@
     typed,
   } from "./joinState";
 
+  // Blocked or full storage fails quietly instead of breaking the page (CLB-121).
+  const storage = safeStorage();
   // A phone is a player: its connection keeps the player token.
   let connection = new GameConnection({ role: "player" });
   let status = $state(connection.state);
   let stopped = $state(connection.stopped);
   let view = $state(
-    initialState(connection.roomCode !== null, codeFromSearch(globalThis.location.search), loadMemory(globalThis.localStorage)),
+    initialState(connection.roomCode !== null, codeFromSearch(globalThis.location.search), loadMemory(storage)),
   );
 
   // The in-hand screen: the latest playerView and what to show from it.
   const clock = new ServerClock();
   let hand = $state(emptyHand);
+  // Whether your cards arrived live and flip (CLB-109); a reload's snapshot just appears.
+  let fx = $state.raw(initialFx);
   // Set when the night ends: the final standings replace the hand screen.
   let over = $state<GameOverMessage | null>(null);
   let resultTimer: ReturnType<typeof setTimeout> | null = null;
@@ -72,7 +79,7 @@
       }),
       conn.onMessage((message) => {
         if (message.type === "joined") {
-          saveMemory(globalThis.localStorage, { code: message.roomCode, nickname: message.nickname });
+          saveMemory(storage, { code: message.roomCode, nickname: message.nickname });
         }
         if (message.type === "error" || message.type === "joined") pendingJoin = null;
         if (message.type === "playerView") {
@@ -93,6 +100,7 @@
           hand = emptyHand;
           over = null;
         }
+        fx = trackFx(fx, message, hand.view ? phoneFxKeys(hand.view, message.type === "playerView") : null);
         const before = view.rateLimited;
         view = reduce(view, message);
         if (view.rateLimited && !before) startCooldown();
@@ -136,7 +144,7 @@
     if (!connection.send(message)) pendingJoin = message;
   }
 
-  /** Vibrate when the turn starts, where the browser allows it. */
+  /** Vibrate (about 200ms) when the turn starts and at 10 seconds left, where the browser allows it (not on iPhones). */
   function buzz() {
     try {
       globalThis.navigator?.vibrate?.(200);
@@ -238,7 +246,7 @@
   {:else if view.screen === "waiting" && hand.view && hand.view.busted}
     <Spectator {hand} {offline} onRebuy={rebuy} />
   {:else if view.screen === "waiting" && hand.view}
-    <Hand {hand} {clock} {offline} onAct={act} />
+    <Hand {hand} {clock} {fx} {offline} onAct={act} onWarn={buzz} />
   {:else if view.screen === "waiting"}
     <section class="waiting" data-testid="waiting">
       <p class="you">You're in as <strong data-testid="my-name">{view.me?.nickname}</strong></p>

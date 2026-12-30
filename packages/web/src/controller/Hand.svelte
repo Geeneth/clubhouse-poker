@@ -6,11 +6,12 @@
   import { onMount } from "svelte";
   import type { PlayerAction } from "@clubhouse/server/protocol";
   import type { ServerClock } from "../lib/clock";
+  import { initialFx, liveIndex, type FxState } from "../lib/liveFx";
   import HandResult from "./HandResult.svelte";
   import HoleCards from "./HoleCards.svelte";
   import PotBar from "./PotBar.svelte";
   import StatBox from "./StatBox.svelte";
-  import { formatClock, turnMsLeft } from "../table/gameState";
+  import { formatClock, turnMsLeft, turnWarning } from "../table/gameState";
   import {
     amountToCall,
     betButton,
@@ -18,7 +19,11 @@
     handMode,
     isMyTurn,
     me,
+    myTurnKey,
+    noWarnBuzz,
+    warnBuzz,
     potSize,
+    sliderMaxLabel,
     sliderPercent,
     turnControls,
     waitingText,
@@ -29,9 +34,21 @@
   let {
     hand,
     clock,
+    fx = initialFx,
     offline = false,
     onAct,
-  }: { hand: HandState; clock: ServerClock; /** The connection is down: nothing can be sent. */ offline?: boolean; onAct: (action: PlayerAction) => void } = $props();
+    onWarn = () => {},
+  }: {
+    hand: HandState;
+    clock: ServerClock;
+    /** Whether your cards arrived live and flip (CLB-109). */
+    fx?: FxState;
+    /** The connection is down: nothing can be sent. */
+    offline?: boolean;
+    onAct: (action: PlayerAction) => void;
+    /** Your turn just reached its last 10 seconds (at most once per turn): the phone buzzes (CLB-111). */
+    onWarn?: () => void;
+  } = $props();
 
   let tick = $state(0);
   onMount(() => {
@@ -51,6 +68,24 @@
     return clock.timeLeft(deadline);
   };
   const left = $derived(myTurn && !paused ? turnMsLeft(table, timeLeft) : null);
+
+  // The edge glow on your turn (CLB-111): pink, orange in the last 10 seconds (frozen while paused, like the clock).
+  const edgeWarn = $derived(myTurn && turnWarning(turnMsLeft(table, timeLeft)));
+  // It lights up 6px and fades to 3px when a turn starts live (not when the page opens mid-turn), and
+  // again when it turns orange at 10 seconds left, if that was seen live.
+  const turnLive = $derived(table.turnId !== null && liveIndex(fx, table.handNumber, `turn:${table.turnId}`) !== null);
+  let warnFlash = $state<string | null>(null);
+  const edgeFlash = $derived(edgeWarn ? warnFlash === myTurnKey(view) : turnLive);
+  // The 10-seconds-left buzz, once per turn.
+  let warned = noWarnBuzz;
+  $effect(() => {
+    const next = warnBuzz(warned, myTurnKey(view), left);
+    warned = next.state;
+    if (next.buzz) {
+      warnFlash = next.state.turn;
+      onWarn();
+    }
+  });
 
   // The slider starts at the minimum for every new turn; `stop` is an index into its stops.
   let chosen = $state<number | null>(null);
@@ -72,7 +107,7 @@
 </script>
 
 <section class="hand" data-testid="hand" data-paused={paused} data-mode={mode} data-footer={footer.kind}>
-  <HoleCards hole={view.hole} dim={mode === "folded"} small={footer.kind === "myTurn"} />
+  <HoleCards hole={view.hole} handNumber={table.handNumber} flip={liveIndex(fx, table.handNumber, "hole:cards") !== null} dim={mode === "folded"} small={footer.kind === "myTurn"} />
 
   <PotBar amount={potSize(view)} compact={footer.kind === "myTurn"} />
 
@@ -114,7 +149,7 @@
               />
               <div class="ends" aria-hidden="true">
                 <span data-testid="slider-min">Min {slider.min}</span>
-                <span data-testid="slider-max">All-in {slider.max}</span>
+                <span data-testid="slider-max">{sliderMaxLabel(slider)}</span>
               </div>
             </div>
           {/if}
@@ -156,6 +191,13 @@
   </div>
 </section>
 
+{#if footer.kind === "myTurn"}
+  <!-- Outside the section: its container query would make it the box a fixed element is placed in. -->
+  {#key `${table.turnId}:${edgeWarn}`}
+    <div class="turn-edge" class:warn={edgeWarn} class:flash={edgeFlash} data-testid="turn-edge" data-warn={edgeWarn} aria-hidden="true"></div>
+  {/key}
+{/if}
+
 {#snippet action(b: TurnButton)}
   <button type="button" data-testid={b.testid} disabled={locked} onclick={() => onAct(b.action)}>{b.label}</button>
 {/snippet}
@@ -165,6 +207,32 @@
 {/snippet}
 
 <style>
+  .turn-edge {
+    /* An inset glow around the whole screen on your turn: 3px, flashing in from 6px (no flash under reduced motion). */
+    /* Sized explicitly: with only inset: 0 it collapsed to no height inside the compact phone page. */
+    --edge: var(--pink);
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100dvh;
+    max-width: none;
+    margin: 0;
+    z-index: 20;
+    pointer-events: none;
+    box-shadow: inset 0 0 0 3px var(--edge), inset 0 0 10px 3px var(--edge);
+  }
+  .turn-edge.flash {
+    animation: turn-edge var(--fx-glow-pulse) ease-out;
+  }
+  .turn-edge.warn {
+    --edge: var(--fx-warn);
+  }
+  @keyframes turn-edge {
+    from {
+      box-shadow: inset 0 0 0 6px var(--edge), inset 0 0 18px 6px var(--edge);
+    }
+  }
   .hand {
     container-type: inline-size;
     flex: 1 1 auto;

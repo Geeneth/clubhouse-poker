@@ -4,8 +4,8 @@ import { afterEach, describe, expect, test } from "vitest";
 import { WebSocket } from "ws";
 import { legalActions, seededRandomInt } from "@clubhouse/engine";
 import { RoomStore } from "./rooms";
-import type { ClientMessage, ServerMessage, TableView } from "./protocol";
-import { startServer, type Clock, type RunningServer } from "./server";
+import { RUN_OUT_STREET_MS, type ClientMessage, type ServerMessage, type TableView } from "./protocol";
+import { NEXT_HAND_DELAY_MS, startServer, type Clock, type RunningServer } from "./server";
 
 type Msg<T extends ServerMessage["type"]> = Extract<ServerMessage, { type: T }>;
 
@@ -132,10 +132,10 @@ interface Phone {
 }
 
 /** Start a server on a fake clock and seat the players, without starting the game. */
-async function lobby(nicknames: string[], seed = 5, startingStack = 1000) {
+async function lobby(nicknames: string[], seed = 5, startingStack = 1000, opts: { defaultDelay?: boolean } = {}) {
   const clock = new FakeClock();
   const store = new RoomStore({ shuffleRandomInt: seededRandomInt(seed), now: clock.now });
-  server = await startServer({ port: 0, host: "127.0.0.1", store, clock, nextHandDelayMs: NEXT_HAND_DELAY });
+  server = await startServer({ port: 0, host: "127.0.0.1", store, clock, ...(opts.defaultDelay ? {} : { nextHandDelayMs: NEXT_HAND_DELAY }) });
   const host = await connect();
   host.send({ type: "createRoom" });
   await host.until((cl) => cl.last("roomCreated") !== undefined);
@@ -152,8 +152,8 @@ async function lobby(nicknames: string[], seed = 5, startingStack = 1000) {
   return { clock, store, roomCode, host, phones, phoneOf };
 }
 
-async function started(nicknames: string[], seed = 5, startingStack = 1000) {
-  const g = await lobby(nicknames, seed, startingStack);
+async function started(nicknames: string[], seed = 5, startingStack = 1000, opts: { defaultDelay?: boolean } = {}) {
+  const g = await lobby(nicknames, seed, startingStack, opts);
   g.host.send({ type: "startGame" });
   await g.host.until((cl) => cl.last("tableView") !== undefined);
   for (const p of g.phones) await p.client.until((cl) => cl.last("playerView") !== undefined);
@@ -194,7 +194,7 @@ describe("pause and resume over WebSockets (CLB-76)", () => {
     const seed = seedWithOneBust(names);
     const { clock, host, phones, phoneOf } = await started(names, seed, 100);
     // Hand 1: everyone shoves.
-    while (tableOf(host).stage === "betting") {
+    while (tableOf(host).stage === "betting" && tableOf(host).toAct !== null) {
       const t = tableOf(host);
       const view = phoneOf(t.toAct!).client.last("playerView")!.view;
       const allIn = view.legalActions.some((a) => a.type === "allIn");
@@ -202,6 +202,9 @@ describe("pause and resume over WebSockets (CLB-76)", () => {
       phoneOf(t.toAct!).client.send({ type: "act", action: allIn ? { type: "allIn" } : { type: "call" } });
       await host.until((cl) => cl.received.slice(before).some((m) => m.type === "tableView"));
     }
+    // The board is run out a street at a time (CLB-117), then the result starts the next-hand pause.
+    clock.advance(3 * RUN_OUT_STREET_MS);
+    await host.until((cl) => cl.last("handResult") !== undefined);
     clock.advance(NEXT_HAND_DELAY);
     await hostSees(host, (t) => t.handNumber === 2);
     for (const p of phones) await p.client.until((cl) => cl.last("playerView")!.view.table.handNumber === 2);
@@ -212,7 +215,7 @@ describe("pause and resume over WebSockets (CLB-76)", () => {
     const seen = phones.map((p) => p.client.received.length);
     await host.request({ type: "pause" }, "tableView");
     const t = tableOf(host);
-    expect(t).toMatchObject({ paused: true, pausedTurnMsLeft: 20_000, pausedBlindMsLeft: 15 * MIN - 10_000 - NEXT_HAND_DELAY });
+    expect(t).toMatchObject({ paused: true, pausedTurnMsLeft: 20_000, pausedBlindMsLeft: 15 * MIN - 10_000 - NEXT_HAND_DELAY - 3 * RUN_OUT_STREET_MS });
     for (const [i, p] of phones.entries()) {
       await p.client.until((cl) => cl.received.slice(seen[i]).some((m) => m.type === "playerView"));
       const v = p.client.last("playerView")!.view;
@@ -404,7 +407,28 @@ function seedWithOneBust(names: readonly string[]): number {
       const all = legalActions(h).some((a) => a.type === "allIn");
       store.act(code, actor.id, all ? { type: "allIn" } : { type: "call" });
     }
+    while (store.advanceRunOut(code)?.done === false);
     if (store.getRoom(code)!.busted.length === 1) return seed;
   }
   throw new Error("no seed found");
 }
+
+describe("the pause before the next deal (CLB-112)", () => {
+  test("is at least 3 seconds, so the TV's winner moment (about 3 seconds) plays out in full", async () => {
+    expect(NEXT_HAND_DELAY_MS).toBeGreaterThanOrEqual(3_000);
+    // The server's own default, not a test's override: nothing is dealt for the first 3 seconds after the result.
+    const { clock, host, phoneOf } = await started(["Ada", "Bob", "Cy"], 5, 1000, { defaultDelay: true });
+    while (tableOf(host).stage === "betting") {
+      const before = host.received.length;
+      phoneOf(tableOf(host).toAct!).client.send({ type: "act", action: { type: "fold" } });
+      await host.until((cl) => cl.received.slice(before).some((m) => m.type === "tableView"));
+    }
+    await host.until((cl) => cl.last("handResult") !== undefined);
+    clock.advance(2_999);
+    await settle();
+    expect(tableOf(host).handNumber).toBe(1);
+    expect(tableOf(host).stage).toBe("complete");
+    clock.advance(NEXT_HAND_DELAY_MS - 2_999);
+    await hostSees(host, (t) => t.handNumber === 2);
+  });
+});

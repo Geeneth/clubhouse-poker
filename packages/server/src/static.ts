@@ -37,9 +37,14 @@ export function resolveStaticPath(root: string, urlPath: string): string | null 
 /** Handle a GET/HEAD request for a static file. Returns false if it isn't one (so the caller can 404). */
 export async function serveStatic(root: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   if (req.method !== "GET" && req.method !== "HEAD") return false;
-  const path = (req.url ?? "").split("?")[0] ?? "";
+  const url = req.url ?? "";
+  const queryAt = url.indexOf("?");
+  const path = queryAt === -1 ? url : url.slice(0, queryAt);
   if (path === "/play") {
-    res.writeHead(301, { location: "/play/" });
+    // Keep the query (e.g. ?code=WXYZ) so the join link still pre-fills the room code.
+    // Only the query is echoed, so the Location always starts with /play/.
+    const query = queryAt === -1 ? "" : url.slice(queryAt + 1);
+    res.writeHead(301, { location: query === "" ? "/play/" : `/play/?${query}` });
     res.end();
     return true;
   }

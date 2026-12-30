@@ -15,6 +15,9 @@ export default defineConfig({
   use: {
     baseURL: `http://127.0.0.1:${port}`,
     screenshot: "only-on-failure",
+    // Animations off for every spec (CLB-109): pages follow prefers-reduced-motion, so cards and the
+    // rest appear in place at once. tests/effects.e2e.ts turns motion back on to check the effects.
+    reducedMotion: "reduce",
   },
   webServer: {
     command: `pnpm --filter @clubhouse/web build && TRUST_PROXY=true PORT=${port} pnpm --filter @clubhouse/server start`,

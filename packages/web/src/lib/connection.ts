@@ -11,6 +11,7 @@ import {
   type ServerMessage,
 } from "@clubhouse/server/protocol";
 import { ServerClock } from "./clock";
+import { safeStorage } from "./safeStorage";
 
 export type Role = "host" | "player";
 
@@ -114,7 +115,8 @@ export class GameConnection {
     this.role = options.role;
     this.url = options.url ?? defaultUrl();
     this.createSocket = options.createSocket ?? ((url) => new WebSocket(url) as unknown as SocketLike);
-    this.storage = options.storage ?? globalThis.localStorage;
+    // Storage that is blocked or full must never stop joining or playing (CLB-121).
+    this.storage = safeStorage(options.storage);
     this.setTimer = options.setTimeout ?? ((fn, ms) => setTimeout(fn, ms));
     this.clearTimer = options.clearTimeout ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     this.clock = new ServerClock(options.deviceNow);

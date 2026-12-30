@@ -18,6 +18,11 @@ const reasonOf = (f: () => unknown): string | undefined => {
   return undefined;
 };
 
+/** Reveal the rest of an all-in run-out (CLB-117), as the server's timer does street by street. */
+const finishRunOut = (store: RoomStore, code: string): void => {
+  while (store.advanceRunOut(code)?.done === false);
+};
+
 function started(nicknames = ["Ada", "Bob", "Cy"], seed = 11, startingStack = 1000) {
   let now = START;
   const store = new RoomStore({ shuffleRandomInt: seededRandomInt(seed), now: () => now });
@@ -105,6 +110,7 @@ describe("pause (CLB-76)", () => {
         const types = legalActions(h).map((a) => a.type);
         g.store.act(g.code, g.toAct(), types.includes("allIn") ? { type: "allIn" } : { type: "call" });
       }
+      finishRunOut(g.store, g.code);
       const busted = g.room().rebuyable;
       if (busted.length === 0 || g.room().phase !== "playing") continue;
       g.store.pause(g.code);

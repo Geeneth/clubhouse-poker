@@ -12,6 +12,8 @@ import type {
   StandingView,
   TablePlayerView,
 } from "@clubhouse/server/protocol";
+import type { FxKeys } from "../lib/liveFx";
+import { TURN_WARN_MS } from "../table/gameState";
 
 export interface HandState {
   readonly view: PlayerView | null;
@@ -68,15 +70,47 @@ export function applyView(state: HandState, view: PlayerView): { state: HandStat
   return { state: { ...state, view, actions, error: sameTurn ? state.error : null, startStack: startStackFor(state, view), result }, startsTurn };
 }
 
+/** Tracks the 10-seconds-left buzz (CLB-111) so it fires at most once per turn. */
+export interface WarnBuzz {
+  /** The turn being tracked ("hand:turnId"), or null when it isn't this player's turn. */
+  readonly turn: string | null;
+  /** The last time left seen on this turn (kept through a pause, when there is none). */
+  readonly last: number | null;
+  readonly fired: boolean;
+}
+export const noWarnBuzz: WarnBuzz = { turn: null, last: null, fired: false };
+
+/** "hand:turnId" while it's this player's turn, otherwise null. */
+export function myTurnKey(view: PlayerView): string | null {
+  return isMyTurn(view) && view.table.turnId !== null ? `${view.table.handNumber}:${view.table.turnId}` : null;
+}
+
 /**
- * The stack this player started the hand with. Preflop, stack plus the bet on the street is exactly
- * that (only this street's chips are in `bet`); later streets can't tell, so it stays unknown.
+ * Called on every countdown tick with the turn (myTurnKey) and the running time left (null while
+ * paused). `buzz` is true once per turn, when the time left goes from above TURN_WARN_MS to at or
+ * below it. A turn first seen with 10 seconds or less left (a reload, or a timer of 10 seconds) gets
+ * no second buzz: the turn-start buzz has just fired.
+ */
+export function warnBuzz(state: WarnBuzz, turn: string | null, msLeft: number | null): { state: WarnBuzz; buzz: boolean } {
+  if (turn === null) return { state: noWarnBuzz, buzz: false };
+  if (turn !== state.turn) return { state: { turn, last: msLeft, fired: false }, buzz: false };
+  if (msLeft === null) return { state, buzz: false };
+  const buzz = !state.fired && state.last !== null && state.last > TURN_WARN_MS && msLeft <= TURN_WARN_MS;
+  return { state: { turn, last: msLeft, fired: state.fired || buzz }, buzz };
+}
+
+/**
+ * The stack this player started the hand with. During preflop betting, before any bets are swept into
+ * the pot, stack plus the bet on the street is exactly that (only this street's chips are in `bet`).
+ * Once chips are in the pot (a preflop all-in run-out, CLB-117), the hand is complete, or on later
+ * streets, it can't be told, so it stays unknown and the phone shows no net result (CLB-122).
  */
 function startStackFor(state: HandState, view: PlayerView): HandState["startStack"] {
   const n = view.table.handNumber;
   if (state.startStack?.handNumber === n) return state.startStack;
   const mine = me(view);
   if (!mine || mine.status === "out" || view.table.street !== "preflop") return null;
+  if (view.table.pot > 0 || view.table.stage !== "betting") return null;
   return { handNumber: n, stack: mine.stack + mine.bet };
 }
 
@@ -222,6 +256,11 @@ export interface BetSlider {
   readonly max: number;
   /** Every amount the slider can land on, lowest first; the last is `max` (all-in). */
   readonly stops: readonly number[];
+  /**
+   * The chips the player has left, which is what going all-in puts in (CLB-106): the server's all-in
+   * amount. Null if the server didn't offer all-in (then the top stop is a plain bet or raise to `max`).
+   */
+  readonly allIn: number | null;
 }
 
 /** The amounts from min to max in steps of `step`, always ending on max. */
@@ -233,6 +272,12 @@ export function sliderStops(min: number, max: number, step: number): number[] {
   return out;
 }
 
+/** The chips going all-in puts in (the player's chips left), or null when all-in isn't legal. */
+export function allInAmount(actions: readonly LegalActionView[]): number | null {
+  for (const a of actions) if (a.type === "allIn") return a.amount;
+  return null;
+}
+
 /**
  * The slider, or null when there's nothing to size: no bet or raise is legal, or the player's stack
  * only reaches the minimum raise (then the only bigger move is all-in, shown as one button).
@@ -240,7 +285,7 @@ export function sliderStops(min: number, max: number, step: number): number[] {
 export function betSlider(actions: readonly LegalActionView[], bigBlind: number): BetSlider | null {
   const sized = sizedAction(actions);
   if (!sized || sized.max <= sized.min) return null;
-  return { type: sized.type, min: sized.min, max: sized.max, stops: sliderStops(sized.min, sized.max, bigBlind) };
+  return { type: sized.type, min: sized.min, max: sized.max, stops: sliderStops(sized.min, sized.max, bigBlind), allIn: allInAmount(actions) };
 }
 
 /** A button on your own turn: what it says and exactly what it sends. */
@@ -250,15 +295,23 @@ export interface TurnButton {
   readonly action: PlayerAction;
 }
 
+/** What the top of the slider says: "All-in 990", the chips left (CLB-106); "Max N" if all-in isn't offered. */
+export function sliderMaxLabel(slider: BetSlider): string {
+  return slider.allIn !== null ? `All-in ${slider.allIn}` : `Max ${slider.max}`;
+}
+
 /**
- * The big pink button for the slider at stop `index`: "Bet 40" or "Raise to 40", and "All-in 990" at
- * the top. The label's number is always the amount sent.
+ * The big pink button for the slider at stop `index`: "Bet 40" or "Raise to 40". At the top it is
+ * "All-in 990" with the chips left, and sends the all-in action (CLB-106), so the hand log says all in.
+ * The label's number is always the amount sent (for all-in, the chips put in).
  */
 export function betButton(slider: BetSlider, index: number): TurnButton {
   const i = Math.min(slider.stops.length - 1, Math.max(0, Number.isFinite(index) ? Math.round(index) : 0));
   const amount = slider.stops[i]!;
-  const label = amount === slider.max ? `All-in ${amount}` : slider.type === "bet" ? `Bet ${amount}` : `Raise to ${amount}`;
-  return { testid: `act-${slider.type}`, label, action: { type: slider.type, amount } };
+  const testid = `act-${slider.type}`;
+  if (amount === slider.max && slider.allIn !== null) return { testid, label: `All-in ${slider.allIn}`, action: { type: "allIn" } };
+  const label = slider.type === "bet" ? `Bet ${amount}` : `Raise to ${amount}`;
+  return { testid, label, action: { type: slider.type, amount } };
 }
 
 /** What your own turn shows, from the legal actions the server sent. */
@@ -266,7 +319,8 @@ export interface TurnControls {
   readonly slider: BetSlider | null;
   /**
    * The big pink button when there's no slider: all-in, when the player can only call or go all-in.
-   * Null when there's a slider (its button comes from betButton) or all-in isn't legal.
+   * Null when there's a slider (its button comes from betButton) or all-in isn't legal, and when
+   * calling already puts the player all in: then "Call N" is the one button for it (CLB-106).
    */
   readonly allIn: TurnButton | null;
   readonly fold: TurnButton | null;
@@ -279,11 +333,14 @@ export function turnControls(actions: readonly LegalActionView[], bigBlind: numb
   let allIn: TurnButton | null = null;
   let fold: TurnButton | null = null;
   let checkCall: TurnButton | null = null;
+  const call = actions.find((a) => a.type === "call");
+  // Calling for everything left is the same move as going all-in: show it once, as "Call N".
+  const callIsAllIn = call !== undefined && call.type === "call" && call.amount === allInAmount(actions);
   for (const b of simpleButtons(actions)) {
     const button = { testid: `act-${b.kind}`, label: b.label, action: b.action };
     if (b.kind === "fold") fold = button;
     else if (b.kind === "check" || b.kind === "call") checkCall = button;
-    else if (b.kind === "allIn" && slider === null) allIn = button;
+    else if (b.kind === "allIn" && slider === null && !callIsAllIn) allIn = button;
   }
   return { slider, allIn, fold, checkCall };
 }
@@ -335,4 +392,19 @@ export function footerFor(view: PlayerView): Footer {
 /** The pieces of "Waiting for NAME" (the name is shown in pink), or a plain line between turns. */
 export function waitingText(footer: Footer): { lead: string; name: string | null } {
   return footer.turnName === null ? { lead: "Waiting…", name: null } : { lead: "Waiting for ", name: footer.turnName };
+}
+
+/** What the phone shows that can arrive with an effect (CLB-109): your hole cards, which flip face up. */
+export function phoneFxKeys(view: PlayerView, fromView: boolean): FxKeys {
+  return {
+    hand: view.table.handNumber,
+    fromView,
+    stageComplete: view.table.stage === "complete",
+    keys: [...(view.hole ? ["hole:cards"] : []), ...turnFxKeys(view)],
+  };
+}
+
+/** Your turn is a thing that arrives (CLB-111): "turn:<turnId>", so the edge only flashes for a turn that starts live. */
+function turnFxKeys(view: PlayerView): string[] {
+  return isMyTurn(view) && view.table.turnId !== null ? [`turn:${view.table.turnId}`] : [];
 }

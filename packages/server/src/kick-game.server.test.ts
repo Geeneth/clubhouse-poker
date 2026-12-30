@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { WebSocket } from "ws";
 import { legalActions, seededRandomInt } from "@clubhouse/engine";
 import { RoomStore } from "./rooms";
-import type { ClientMessage, ServerMessage, TableView } from "./protocol";
+import { RUN_OUT_STREET_MS, type ClientMessage, type ServerMessage, type TableView } from "./protocol";
 import { startServer, type Clock, type RunningServer } from "./server";
 
 type Msg<T extends ServerMessage["type"]> = Extract<ServerMessage, { type: T }>;
@@ -185,6 +185,14 @@ async function play(g: { host: Client }, phone: Phone, action: PlayerAction) {
   await hostSees(g.host, (t) => t.turnId !== before);
 }
 
+/** If the hand ended in an all-in run-out (CLB-117), step the fake clock through it and wait for the result. */
+async function runOut(g: { clock: FakeClock; store: RoomStore; roomCode: string; host: Client }): Promise<void> {
+  if (g.store.getRoom(g.roomCode)!.runOutBoard === null) return;
+  const hand = tableOf(g.host).handNumber;
+  g.clock.advance(3 * RUN_OUT_STREET_MS);
+  await g.host.until((cl) => cl.last("handResult")?.result.handNumber === hand);
+}
+
 async function kick(g: { host: Client }, playerId: string): Promise<void> {
   const start = g.host.received.length;
   g.host.send({ type: "kickPlayer", playerId });
@@ -281,7 +289,8 @@ describe("kicking a player during a game (CLB-78)", () => {
     await play(g, cy!, { type: "fold" });
     await play(g, al!, { type: "allIn" });
     g.phones.find((p) => p === bo)!.client.send({ type: "act", action: { type: "fold" } });
-    await g.host.until((cl) => cl.last("handResult")?.result.handNumber === 1);
+    await hostSees(g.host, (t) => t.runOut !== null);
+    await runOut(g);
     // Whoever of Al and Di lost everything rebuys once.
     const loser = [al!, di!].find((p) => g.store.getRoom(g.roomCode)!.busted.includes(p.playerId))!;
     loser.client.send({ type: "rebuy" });
@@ -333,10 +342,11 @@ describe("kicking a player during a game (CLB-78)", () => {
     const names = ["Ada", "Bea"];
     const seed = seedWithOneBust(names);
     const g = await started(names, seed, 100);
-    while (tableOf(g.host).stage === "betting") {
+    while (tableOf(g.host).stage === "betting" && tableOf(g.host).toAct !== null) {
       const view = toActPhone(g).client.last("playerView")!.view;
       await play(g, toActPhone(g), view.legalActions.some((a) => a.type === "allIn") ? { type: "allIn" } : { type: "call" });
     }
+    await runOut(g);
     g.clock.advance(NEXT_HAND_DELAY);
     await hostSees(g.host, (t) => t.waitingForRebuy);
     const room = g.store.getRoom(g.roomCode)!;
@@ -350,6 +360,63 @@ describe("kicking a player during a game (CLB-78)", () => {
       { place: 1, playerId: winner, nickname: expect.any(String), chips: 200, kicked: false },
       { place: 2, playerId: busted, nickname: expect.any(String), chips: 0, kicked: true },
     ]);
+  });
+
+  test("CLB-119: the chip leader is kicked while the night waits, then the last player who can rebuy does: the night ends with them as the winner", async () => {
+    const names = ["Alice", "Bob", "Carol"];
+    const g = await started(names, seedForLeaderAndLastRebuy(names), 100);
+    // Play all-in hands, taking each rebuy as it comes, until one player (Carol in the ticket) holds every
+    // chip, one busted player (Alice) has used her rebuy and the other (Bob) still can.
+    for (let guard = 0; ; guard++) {
+      if (guard > 30) throw new Error("never reached the ticket's state");
+      while (tableOf(g.host).stage === "betting" && tableOf(g.host).toAct !== null) {
+        const phone = toActPhone(g);
+        const turnId = tableOf(g.host).turnId;
+        // Their phone's view of this turn, so the legal actions are up to date.
+        await phone.client.until((cl) => cl.last("playerView")?.view.table.turnId === turnId);
+        const view = phone.client.last("playerView")!.view;
+        await play(g, phone, view.legalActions.some((a) => a.type === "allIn") ? { type: "allIn" } : { type: "call" });
+      }
+      await runOut(g);
+      const hand = tableOf(g.host).handNumber;
+      g.clock.advance(NEXT_HAND_DELAY);
+      await hostSees(g.host, (t) => t.waitingForRebuy || t.handNumber > hand);
+      const room = g.store.getRoom(g.roomCode)!;
+      if (!room.waitingForRebuy) continue;
+      if (room.rebuyable.length === 1 && room.busted.length === 2) break;
+      g.phoneOf(room.rebuyable[0]!).client.send({ type: "rebuy" });
+      await hostSees(g.host, (t) => t.handNumber > hand);
+    }
+    const before = g.store.getRoom(g.roomCode)!;
+    const carol = before.table!.seats.find((s) => s !== null && s.stack > 0)!.id;
+    const bob = before.rebuyable[0]!;
+    const alice = before.players.find((p) => p.id !== carol && p.id !== bob)!.id;
+    expect(before.rebuys).toContain(alice);
+
+    // The host kicks the chip leader: Bob can still rebuy, so the night keeps waiting.
+    await kick(g, carol);
+    expect(g.host.last("gameOver")).toBeUndefined();
+    expect(g.store.getRoom(g.roomCode)!).toMatchObject({ phase: "playing", waitingForRebuy: true, rebuyable: [bob] });
+
+    // Bob rebuys: he holds every chip on the table and nobody can rebuy, so the night is over.
+    g.phoneOf(bob).client.send({ type: "rebuy" });
+    await g.host.until((cl) => cl.last("gameOver") !== undefined);
+    const over = g.host.last("gameOver")!;
+    expect(over).toMatchObject({ reason: "winner", winner: bob });
+    expect(over.standings[0]).toMatchObject({ place: 1, playerId: bob, chips: 100, kicked: false });
+    expect(over.standings.find((s) => s.playerId === carol)).toMatchObject({ kicked: true });
+    for (const id of [alice, bob]) {
+      await g.phoneOf(id).client.until((cl) => cl.last("gameOver") !== undefined);
+      expect(g.phoneOf(id).client.last("gameOver")).toEqual(over);
+    }
+    expect(g.store.getRoom(g.roomCode)!.phase).toBe("over");
+
+    // No timer is left to deal another hand, and nothing more arrives even ten minutes on.
+    expect(g.clock.dueTimes).toEqual([]);
+    const seen = g.host.received.length;
+    g.clock.advance(10 * MIN);
+    await settle();
+    expect(g.host.received.slice(seen).filter((m) => m.type === "tableView" || m.type === "gameOver")).toEqual([]);
   });
 
   test("the host ending the night after a kick lists the kicked player last, marked as kicked", async () => {
@@ -518,6 +585,7 @@ function seedWithOneBust(names: readonly string[]): number {
       const all = legalActions(h).some((a) => a.type === "allIn");
       store.act(code, actor.id, all ? { type: "allIn" } : { type: "call" });
     }
+    while (store.advanceRunOut(code)?.done === false);
     if (store.getRoom(code)!.busted.length === 1) return seed;
   }
   throw new Error("no seed found");
@@ -534,7 +602,38 @@ function seedWhereAlOrDiBusts(): number {
     store.act(code, ids[0]!, { type: "fold" });
     store.act(code, ids[1]!, { type: "allIn" });
     store.act(code, ids[2]!, { type: "fold" });
+    while (store.advanceRunOut(code)?.done === false);
     if (store.getRoom(code)!.busted.length === 1) return seed;
+  }
+  throw new Error("no seed found");
+}
+
+/**
+ * A seed for CLB-119: three players at 100 chips play all-in hands, each busted player rebuying as soon as
+ * the night waits for them, until the night waits with one player holding every chip, one busted player
+ * who has already rebought and one who still can. Same deals and order of rebuys as the test plays.
+ */
+function seedForLeaderAndLastRebuy(names: readonly string[]): number {
+  for (let seed = 1; seed < 500; seed++) {
+    const store = new RoomStore({ shuffleRandomInt: seededRandomInt(seed) });
+    const code = store.createRoom();
+    store.updateSettings(code, { startingStack: 100 });
+    for (const n of names) store.joinRoom(code, n);
+    store.startGame(code);
+    for (let hand = 0; hand < 30 && store.getRoom(code)!.phase === "playing"; hand++) {
+      for (let guard = 0; guard < 20 && store.getRoom(code)!.hand!.result === null; guard++) {
+        const h = store.getRoom(code)!.hand!.hand;
+        const actor = h.players.find((p) => p.seat === h.toAct)!;
+        const all = legalActions(h).some((a) => a.type === "allIn");
+        store.act(code, actor.id, all ? { type: "allIn" } : { type: "call" });
+      }
+      while (store.advanceRunOut(code)?.done === false);
+      store.nextHand(code);
+      const room = store.getRoom(code)!;
+      if (room.phase !== "playing" || !room.waitingForRebuy) continue;
+      if (room.rebuyable.length === 1 && room.busted.length === 2) return seed;
+      store.rebuy(code, room.rebuyable[0]!);
+    }
   }
   throw new Error("no seed found");
 }

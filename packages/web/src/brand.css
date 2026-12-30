@@ -1,11 +1,15 @@
-/* Brand base shared by the table screen and the phone controller. No animations yet. */
+/* Brand base shared by the table screen and the phone controller. The effects (timings, flips, the
+   reduced-motion rule) are at the end of this file. */
 :root {
   --bg: #0b0714;
   --bg-raised: #17102a;
   --pink: #ff66c4;
   --cream: #f8f4ec;
   --muted: #b9a9cc;
-  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  /* One font stack for every page, table and phone (CLB-107). System fonts only, each with real bold and
+     heavy faces. No system-ui alias: on some Linux machines it picks a font with no bold face, which the
+     browser then fakes for every bold piece of text. Liberation Sans covers those machines. */
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Liberation Sans", sans-serif;
   color-scheme: dark;
 }
 
@@ -170,7 +174,8 @@ input:focus-visible {
 
 .room-code {
   margin: 0;
-  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  /* Liberation Mono gives Linux machines a real bold face here too (CLB-107). */
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
   font-weight: 800;
   font-size: clamp(5rem, 11vw, 10rem);
   letter-spacing: 0.08em;
@@ -372,4 +377,433 @@ input:focus-visible {
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* ---------------------------------------------------------------------------------------------
+   Effects (CLB-109). Every effect's timing comes from these values, and every effect is a CSS
+   animation that starts from somewhere else and ends at the element's normal style: the end state
+   is right even if an animation never runs. Pages add an effect's class only to things that arrived
+   live (see lib/liveFx.ts), with --fx-i as the thing's place in its batch for staggering.
+   --------------------------------------------------------------------------------------------- */
+:root {
+  /* A quick pop or fade, and the stagger between seats flipping at showdown. */
+  --fx-fast: 0.25s;
+  /* One card's move: a deal flight, a slide or a flip. */
+  --fx-card: 0.4s;
+  /* Between one dealt card and the next. */
+  --fx-deal-gap: 0.2s;
+  /* Between the flop's cards. */
+  --fx-flop-gap: 0.4s;
+  --fx-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --fx-perspective: 900px;
+  /* A bet pill popping out of its seat (CLB-110). */
+  --fx-pop: 0.3s;
+  /* Bet pills sliding to the pot at the end of a betting round, then the pot's bump and glow. */
+  --fx-sweep: 0.6s;
+  --fx-bump: 0.4s;
+  --fx-gold: #f5c542;
+  /* The last 10 seconds of a turn (CLB-111): the TV turn bar, and the phone's edge glow. */
+  --fx-warn: #ffb35c;
+  --fx-nudge: 0.3s;
+  --fx-glow-pulse: 0.8s;
+  /* The winner moment (CLB-112), in order: the winning five lift (the rest dim), the gold banner pops
+     in, the pot flies to each winner, and their chips box flashes a gold ring. The page works out when
+     each step starts (--fx-win-*-at) from these lengths. */
+  --fx-win-lift: 0.3s;
+  --fx-win-banner: 0.4s;
+  --fx-win-fly: 0.7s;
+  --fx-win-ring: 0.5s;
+  /* The all-in run-out (CLB-118): the ALL IN banner slams in and the other seats dim; each new board
+     card's whole effect (a 3px shake and a lift, then the slow flip at the end of it), and the gap
+     between the flop's cards. The showdown and the winner moment wait for the river's to finish. */
+  --fx-allin-banner: 0.5s;
+  --fx-runout-card: 1s;
+  --fx-runout-flip: 0.7s;
+  --fx-runout-gap: 0.15s;
+}
+
+/* A two-faced card: the front (the card's face, real text) and the back, turned away. Its faces fill it. */
+.fx-flip {
+  position: relative;
+  transform-style: preserve-3d;
+}
+.fx-face {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+.fx-back {
+  transform: rotateY(180deg);
+}
+
+/* Flip face up (phone hole cards, showdown hands). */
+.fx-flip-in {
+  animation: fx-flip var(--fx-card) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-gap, var(--fx-card)));
+}
+@keyframes fx-flip {
+  from {
+    transform: perspective(var(--fx-perspective)) rotateY(180deg);
+  }
+  to {
+    transform: perspective(var(--fx-perspective)) rotateY(0deg);
+  }
+}
+
+/* Board cards: slide down from above the board face down, then flip face up. The faces fade in, not
+   the card: opacity on the card itself would flatten it and show its front mirrored mid-flip. */
+.fx-drop-flip {
+  animation: fx-drop-flip calc(var(--fx-card) * 2) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-flop-gap));
+}
+.fx-drop-flip > .fx-face {
+  animation: fx-appear var(--fx-card) linear backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-flop-gap));
+}
+@keyframes fx-drop-flip {
+  0% {
+    transform: perspective(var(--fx-perspective)) translateY(-70%) rotateY(180deg);
+  }
+  50% {
+    transform: perspective(var(--fx-perspective)) translateY(0) rotateY(180deg);
+  }
+  100% {
+    transform: perspective(var(--fx-perspective)) translateY(0) rotateY(0deg);
+  }
+}
+@keyframes fx-appear {
+  from {
+    opacity: 0;
+  }
+}
+
+/* An all-in run-out board card (CLB-118), the deal-and-flip effect slowed down: it appears face down,
+   shakes 3px side to side, lifts, then flips slowly (the last --fx-runout-flip of it, 70%) as it settles.
+   Its faces fade in, not the card, as for .fx-drop-flip. */
+.fx-runout-card {
+  animation: fx-runout-card var(--fx-runout-card) linear backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-runout-gap));
+}
+.fx-runout-card > .fx-face {
+  animation: fx-appear var(--fx-fast) linear backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-runout-gap));
+}
+@keyframes fx-runout-card {
+  0% {
+    transform: perspective(var(--fx-perspective)) translate(0, 0) rotateY(180deg);
+  }
+  5% {
+    transform: perspective(var(--fx-perspective)) translate(calc(-3 * var(--s, 1px)), 0) rotateY(180deg);
+  }
+  10% {
+    transform: perspective(var(--fx-perspective)) translate(calc(3 * var(--s, 1px)), 0) rotateY(180deg);
+  }
+  15% {
+    transform: perspective(var(--fx-perspective)) translate(calc(-3 * var(--s, 1px)), 0) rotateY(180deg);
+  }
+  20% {
+    transform: perspective(var(--fx-perspective)) translate(calc(3 * var(--s, 1px)), 0) rotateY(180deg);
+  }
+  24% {
+    transform: perspective(var(--fx-perspective)) translate(0, 0) rotateY(180deg);
+  }
+  30% {
+    transform: perspective(var(--fx-perspective)) translate(0, calc(-18 * var(--s, 1px))) rotateY(180deg);
+    animation-timing-function: var(--fx-ease);
+  }
+  85% {
+    transform: perspective(var(--fx-perspective)) translate(0, calc(-18 * var(--s, 1px))) rotateY(0deg);
+  }
+  100% {
+    transform: perspective(var(--fx-perspective)) translate(0, 0) rotateY(0deg);
+  }
+}
+
+/* The run-out's ALL IN banner slams in: from 180% and invisible down to its size (scale, not transform,
+   so it adds to whatever places it). */
+.fx-slam {
+  animation: fx-slam var(--fx-allin-banner) cubic-bezier(0.3, 0, 0.4, 1) backwards;
+}
+@keyframes fx-slam {
+  0% {
+    scale: 1.8;
+    opacity: 0;
+  }
+  60% {
+    opacity: 1;
+  }
+  100% {
+    scale: 1;
+    opacity: 1;
+  }
+}
+
+/* A card back flying in from the dealer button (--fx-from-x, --fx-from-y), landing tilted (--fx-tilt), then straightening. */
+.fx-deal {
+  animation: fx-deal var(--fx-card) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-deal-gap));
+}
+@keyframes fx-deal {
+  0% {
+    opacity: 0;
+    transform: translate(var(--fx-from-x, 0), var(--fx-from-y, 0)) rotate(-25deg) scale(0.6);
+  }
+  15% {
+    opacity: 1;
+  }
+  70% {
+    transform: translate(0, 0) rotate(var(--fx-tilt, 6deg)) scale(1);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+/* A bet pill pops out with a small bounce (a new bet, or a raise that grows it). It uses the scale
+   property, not transform, so it adds to whatever transform places the pill. */
+.fx-pop {
+  animation: fx-pop var(--fx-pop) ease-out backwards;
+}
+@keyframes fx-pop {
+  0% {
+    scale: 0.6;
+  }
+  60% {
+    scale: 1.05;
+  }
+  100% {
+    scale: 1;
+  }
+}
+
+/* A bet pill's copy sliding to the pot (--fx-to-x, --fx-to-y from where it sat), shrinking to 60% and
+   fading as it lands. It ends invisible, and the page removes it when it's done. */
+.fx-sweep {
+  pointer-events: none;
+  animation: fx-sweep var(--fx-sweep) ease-in-out forwards;
+}
+@keyframes fx-sweep {
+  0% {
+    translate: 0 0;
+    scale: 1;
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    translate: var(--fx-to-x, 0) var(--fx-to-y, 0);
+    scale: 0.6;
+    opacity: 0;
+  }
+}
+
+/* The pot number bumps to 112% and back, with one gold glow. */
+.fx-bump {
+  display: inline-block;
+  animation: fx-bump var(--fx-bump) ease-out;
+}
+@keyframes fx-bump {
+  0% {
+    scale: 1;
+    text-shadow: 0 0 0 transparent;
+  }
+  40% {
+    scale: 1.12;
+    text-shadow: 0 0 0.4em var(--fx-gold), 0 0 0.15em var(--fx-gold);
+  }
+  100% {
+    scale: 1;
+    text-shadow: 0 0 0 transparent;
+  }
+}
+
+/* The acting seat's chips box nudges to 105% and back, once each second of a turn's last 10 seconds. */
+.fx-nudge {
+  animation: fx-nudge var(--fx-nudge) ease-out;
+}
+@keyframes fx-nudge {
+  50% {
+    scale: 1.05;
+  }
+}
+
+/* The winner moment (CLB-112). The end states are plain styles, so a reload or reduced motion shows
+   them at once; .win-fx adds the animations (with backwards fill) only for a result seen live.
+   The lift uses the translate property and the dim fades the card's faces, not the card, so neither
+   fights a card that is still flipping (transform) nor flattens it mid-flip (opacity). */
+.win-lift {
+  translate: 0 calc(-14 * var(--s, 1px));
+  box-shadow:
+    0 0 0 calc(3 * var(--s, 1px)) var(--fx-gold),
+    0 calc(10 * var(--s, 1px)) calc(28 * var(--s, 1px)) rgb(245 197 66 / 45%);
+}
+.win-dim > .fx-face {
+  opacity: 0.35;
+}
+.win-fx.win-lift {
+  animation: fx-win-lift var(--fx-win-lift) var(--fx-ease) backwards;
+  animation-delay: var(--fx-win-lift-at, 0s);
+}
+.win-fx.win-dim > .fx-face {
+  animation: fx-win-dim var(--fx-win-lift) ease-out backwards;
+  animation-delay: var(--fx-win-lift-at, 0s);
+}
+/* A card that is still arriving keeps its own effect and gets the winner's one too. */
+.fx-drop-flip.win-fx.win-lift {
+  animation:
+    fx-drop-flip calc(var(--fx-card) * 2) var(--fx-ease) backwards,
+    fx-win-lift var(--fx-win-lift) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-flop-gap)), var(--fx-win-lift-at, 0s);
+}
+.fx-drop-flip.win-fx.win-dim {
+  animation: fx-drop-flip calc(var(--fx-card) * 2) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-flop-gap));
+}
+.fx-drop-flip.win-fx.win-dim > .fx-face {
+  animation:
+    fx-appear var(--fx-card) linear backwards,
+    fx-win-dim var(--fx-win-lift) ease-out backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-flop-gap)), var(--fx-win-lift-at, 0s);
+}
+.fx-runout-card.win-fx.win-lift {
+  animation:
+    fx-runout-card var(--fx-runout-card) linear backwards,
+    fx-win-lift var(--fx-win-lift) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-runout-gap)), var(--fx-win-lift-at, 0s);
+}
+.fx-runout-card.win-fx.win-dim {
+  animation: fx-runout-card var(--fx-runout-card) linear backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-runout-gap));
+}
+.fx-runout-card.win-fx.win-dim > .fx-face {
+  animation:
+    fx-appear var(--fx-fast) linear backwards,
+    fx-win-dim var(--fx-win-lift) ease-out backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-runout-gap)), var(--fx-win-lift-at, 0s);
+}
+/* A run-out hand's name comes with the showdown, once the river has flipped. */
+.fx-late {
+  animation: fx-appear var(--fx-fast) linear backwards;
+  animation-delay: var(--fx-win-lift-at, 0s);
+}
+.fx-flip-in.win-fx.win-lift {
+  animation:
+    fx-flip var(--fx-card) var(--fx-ease) backwards,
+    fx-win-lift var(--fx-win-lift) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-gap, var(--fx-card))), var(--fx-win-lift-at, 0s);
+}
+.fx-flip-in.win-fx.win-dim {
+  animation: fx-flip var(--fx-card) var(--fx-ease) backwards;
+  animation-delay: calc(var(--fx-i, 0) * var(--fx-gap, var(--fx-card)));
+}
+@keyframes fx-win-lift {
+  from {
+    translate: 0 0;
+    box-shadow:
+      0 0 0 0 transparent,
+      0 0 0 0 transparent;
+  }
+}
+@keyframes fx-win-dim {
+  from {
+    opacity: 1;
+  }
+}
+
+/* The gold banner pops in: 60% to 106% to 100%. */
+.win-banner.win-fx {
+  animation: fx-win-banner var(--fx-win-banner) ease-out backwards;
+  animation-delay: var(--fx-win-banner-at, 0s);
+}
+@keyframes fx-win-banner {
+  0% {
+    scale: 0.6;
+    opacity: 0;
+  }
+  70% {
+    scale: 1.06;
+    opacity: 1;
+  }
+  100% {
+    scale: 1;
+  }
+}
+
+/* A gold pot pill flying from the pot (--fx-to-x, --fx-to-y away) to a winner's chips box. It waits
+   unseen at the pot, then flies; the page removes it once it lands. */
+.fx-fly {
+  pointer-events: none;
+  animation: fx-fly var(--fx-win-fly) ease-in-out both;
+  animation-delay: var(--fx-win-fly-at, 0s);
+}
+@keyframes fx-fly {
+  0% {
+    translate: 0 0;
+    scale: 0.6;
+    opacity: 0;
+  }
+  15% {
+    translate: 0 0;
+    scale: 1;
+    opacity: 1;
+  }
+  100% {
+    translate: var(--fx-to-x, 0) var(--fx-to-y, 0);
+    scale: 1;
+    opacity: 1;
+  }
+}
+
+/* The winner's chips box flashes a gold ring as the pot lands, then is itself again. */
+.fx-ring {
+  animation: fx-ring var(--fx-win-ring) ease-out backwards;
+  animation-delay: var(--fx-win-ring-at, 0s);
+}
+@keyframes fx-ring {
+  0% {
+    box-shadow: 0 0 0 0 var(--fx-gold);
+  }
+  35% {
+    box-shadow: 0 0 0 calc(6 * var(--s, 1px)) var(--fx-gold), 0 0 calc(24 * var(--s, 1px)) var(--fx-gold);
+  }
+  100% {
+    box-shadow: 0 0 0 calc(10 * var(--s, 1px)) transparent;
+  }
+}
+
+/* Reduced motion: no effect moves anything. Things appear in place at once, in their end state. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --fx-fast: 0s;
+    --fx-card: 0s;
+    --fx-deal-gap: 0s;
+    --fx-flop-gap: 0s;
+    --fx-pop: 0s;
+    --fx-sweep: 0s;
+    --fx-bump: 0s;
+    --fx-nudge: 0s;
+    --fx-glow-pulse: 0s;
+    --fx-win-lift: 0s;
+    --fx-win-banner: 0s;
+    --fx-win-fly: 0s;
+    --fx-win-ring: 0s;
+    --fx-allin-banner: 0s;
+    --fx-runout-card: 0s;
+    --fx-runout-flip: 0s;
+    --fx-runout-gap: 0s;
+  }
+  /* Bets just disappear: no copy slides to the pot. The pot doesn't fly to the winner either. */
+  .fx-sweep,
+  .fx-fly {
+    display: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

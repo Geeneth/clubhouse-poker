@@ -15,6 +15,11 @@ const expectRoomError = (fn: () => unknown, reason: string) => {
   expect((caught as RoomError).reason).toBe(reason);
 };
 
+/** Reveal the rest of an all-in run-out (CLB-117), as the server's timer does street by street. */
+const finishRunOut = (store: RoomStore, code: string): void => {
+  while (store.advanceRunOut(code)?.done === false);
+};
+
 function game(names: string[], seed = 3, startingStack = 1000) {
   let time = 1_000_000;
   const store = new RoomStore({ shuffleRandomInt: seededRandomInt(seed), now: () => time });
@@ -73,6 +78,7 @@ describe("kicking during a game (room store)", () => {
         const actor = h.players.find((p) => p.seat === h.toAct)!;
         store.act(code, actor.id, legalActions(h).some((a) => a.type === "allIn") ? { type: "allIn" } : { type: "call" });
       }
+      finishRunOut(store, code);
       const room = store.getRoom(code)!;
       if (room.busted.length !== 1) continue;
       const busted = room.busted[0]!;
@@ -110,6 +116,12 @@ describe("kicking during a game (room store)", () => {
         const room = store.getRoom(code)!;
         if (room.players.length > 0 && rand(12) === 0) {
           store.kickPlayer(code, room.players[rand(room.players.length)]!.id);
+          check();
+          continue;
+        }
+        // A run-out (CLB-117) is revealed a street at a time, so kicks can land in the middle of it.
+        if (!room.waitingForRebuy && room.runOutBoard !== null) {
+          store.advanceRunOut(code);
           check();
           continue;
         }
@@ -241,6 +253,10 @@ describe("the host ends the night mid-hand after a kick (CLB-81)", () => {
         const room = store.getRoom(code)!;
         if (room.players.length > 0 && rand(6) === 0) {
           store.kickPlayer(code, room.players[rand(room.players.length)]!.id);
+          continue;
+        }
+        if (!room.waitingForRebuy && room.runOutBoard !== null) {
+          store.advanceRunOut(code);
           continue;
         }
         if (room.waitingForRebuy || room.hand!.result !== null) {

@@ -131,7 +131,8 @@ async function shove(phone: Phone) {
     await page.getByTestId("amount-range").press("End");
     await page.getByTestId((await page.getByTestId("act-raise").count()) ? "act-raise" : "act-bet").click();
   } else {
-    await page.getByTestId("act-allIn").click();
+    // Facing a shove, calling for everything left is the one all-in button (CLB-106).
+    await page.getByTestId((await page.getByTestId("act-allIn").count()) ? "act-allIn" : "act-call").click();
   }
 }
 

@@ -131,6 +131,12 @@ export interface RebuyOutcome {
    * rebuy). False if it is waiting for the current hand to finish: it applies before the next hand.
    */
   readonly dealt: boolean;
+  /**
+   * Set only when this rebuy ended the night (CLB-119): it was the last rebuy anyone could take and
+   * the player who rebought now holds every chip on the table (the chip leader was kicked while the
+   * night waited), so one player holds all the chips and nobody can rebuy (invariant 19).
+   */
+  readonly gameOver?: GameOver;
 }
 
 /**
@@ -211,6 +217,18 @@ export interface Room {
    * the hand they were kicked in is over). Chips on the table = starting stacks + rebuys − this (invariant 2).
    */
   readonly kickedChips: number;
+  /**
+   * Ids of players kicked during the current hand who are still seated at `table` (CLB-105). They leave
+   * when the hand is settled; until then the table view marks them as kicked.
+   */
+  readonly pendingKicks: readonly string[];
+  /**
+   * While the current hand's board is being run out (CLB-117): how many board cards have been revealed
+   * so far. Null otherwise. The engine has already finished and paid out the hand (`hand.result`), but
+   * until the run-out is over every view shows only these board cards, the chips as they were at
+   * showdown and no result. The server steps it on with advanceRunOut, one street at a time.
+   */
+  readonly runOutBoard: number | null;
 }
 
 /** The time left on the clocks at the moment the game was paused (CLB-76). */
@@ -330,6 +348,8 @@ interface MutableRoom {
   kicked: KickedPlayer[];
   /** Ids of kicked players still seated at `table`: their seat is removed when the current hand is settled. */
   pendingKicks: string[];
+  /** Board cards revealed so far in the current hand's all-in run-out (CLB-117), or null if none is on. */
+  runOutBoard: number | null;
   /** Chips that have left the table with kicked players whose seat has been removed. */
   kickedChips: number;
 }
@@ -419,6 +439,7 @@ export class RoomStore {
           pausedAt: null,
           kicked: [],
           pendingKicks: [],
+          runOutBoard: null,
           kickedChips: 0,
         });
         return code;
@@ -459,6 +480,8 @@ export class RoomStore {
       pausedClocks: room.pausedAt === null ? null : this.clocksLeft(room, room.pausedAt),
       kicked: room.kicked.map((k) => ({ ...k })),
       kickedChips: room.kickedChips,
+      pendingKicks: [...room.pendingKicks],
+      runOutBoard: room.runOutBoard,
     };
   }
 
@@ -537,7 +560,7 @@ export class RoomStore {
       const next = kickFromHand(live, player.id);
       const before = live.hand;
       const after = next.hand;
-      room.hand = next;
+      this.setHand(room, next);
       handEnded = next.result !== null;
       // Someone else keeps their turn (and the time left on it) unless the action moved on.
       turnMoved = after.toAct !== before.toAct || after.street !== before.street || after.stage !== before.stage;
@@ -630,7 +653,7 @@ export class RoomStore {
     const level = blindsForHand(room.settings.startingStack, room.settings.blindSpeed, 0, null);
     const hand = dealHand(table, { small: level.small, big: level.big }, this.shuffleRandomInt, 1);
     room.table = table;
-    room.hand = hand;
+    this.setHand(room, hand);
     room.startedAt = startedAt;
     room.blindLevel = level;
     room.phase = "playing";
@@ -677,7 +700,7 @@ export class RoomStore {
     }
     const outcome = playAction(room.hand, playerId, action);
     if (outcome.ok) {
-      room.hand = outcome.live;
+      this.setHand(room, outcome.live);
       this.startTurn(room);
     }
     return outcome;
@@ -720,6 +743,27 @@ export class RoomStore {
     room.phase = "over";
     room.turn = null;
     room.pausedAt = null;
+    room.runOutBoard = null;
+  }
+
+  /**
+   * Reveal the next street of the current hand's all-in run-out (CLB-117): the flop if no board card is
+   * shown yet, otherwise one more card. Returns `done: true` once the river is revealed: the run-out is
+   * over and the hand's result can be shown. Returns null, changing nothing, if no run-out is going on
+   * or the game is paused. Reads no clock: the server decides when each street is due.
+   */
+  advanceRunOut(code: unknown): { readonly done: boolean } | null {
+    const room = typeof code === "string" ? this.rooms.get(normalizeRoomCode(code)) : undefined;
+    if (!room || room.phase !== "playing" || room.hand === null || room.runOutBoard === null) return null;
+    if (room.pausedAt !== null) return null;
+    const shown = room.runOutBoard;
+    const next = shown < 3 ? 3 : shown + 1;
+    if (next >= room.hand.hand.board.length) {
+      room.runOutBoard = null;
+      return { done: true };
+    }
+    room.runOutBoard = next;
+    return { done: false };
   }
 
   /**
@@ -735,6 +779,7 @@ export class RoomStore {
       throw new RoomError("NO_GAME", "The game hasn't started yet.");
     }
     if (room.hand.result === null) throw new Error("The current hand is still being played.");
+    if (room.runOutBoard !== null) throw new Error("The current hand's board is still being run out.");
     this.requireRunning(room);
     // Already settled and waiting for a rebuy: nothing to do until someone rebuys (see rebuy).
     if (room.waitingForRebuy) return { knockedOut: [], gameOver: null, waitingForRebuy: true };
@@ -748,7 +793,8 @@ export class RoomStore {
    * A busted player rebuys once, for the starting stack (CLB-62, invariant 18). The engine decides
    * whether they may. If a hand is on (or just finished and not yet settled), the rebuy is accepted
    * and applied when that hand is settled, so they are dealt in from the next hand. If the night is
-   * waiting for a rebuy, it is applied now and the next hand is dealt. Throws REBUY_NOT_ALLOWED if the
+   * waiting for a rebuy, it is applied now and the next hand is dealt, or, if the rebuyer now holds
+   * every chip and nobody else can rebuy, the night ends with them as the winner. Throws REBUY_NOT_ALLOWED if the
    * player isn't busted, has already rebought or already has a rebuy waiting. The caller must have
    * identified the player from their own connection.
    */
@@ -776,7 +822,16 @@ export class RoomStore {
       return { dealt: false };
     }
     this.applyRebuy(room, playerId);
-    if (nightStatus(room.table, room.rebuys).kind !== "playing") return { dealt: false };
+    const status = nightStatus(room.table, room.rebuys);
+    if (status.kind === "over") {
+      // The rebuyer holds every chip on the table and nobody can rebuy (CLB-119): the night ends with
+      // them as the winner, as settle ends any game over.
+      room.waitingForRebuy = false;
+      this.finish(room, { reason: "winner", winner: status.winner });
+      return { dealt: false, gameOver: room.gameOver! };
+    }
+    // Still one player with chips, but someone else can rebuy too: keep waiting.
+    if (status.kind !== "playing") return { dealt: false };
     room.waitingForRebuy = false;
     this.dealNext(room);
     return { dealt: true };
@@ -934,7 +989,7 @@ export class RoomStore {
       room.blindLevel,
     );
     const number = room.hand!.number + 1;
-    room.hand = dealHand(room.table!, { small: level.small, big: level.big }, this.shuffleRandomInt, number);
+    this.setHand(room, dealHand(room.table!, { small: level.small, big: level.big }, this.shuffleRandomInt, number));
     room.blindLevel = level;
     this.startTurn(room);
   }
@@ -946,8 +1001,9 @@ export class RoomStore {
    */
   private bustedNow(room: MutableRoom): { busted: string[]; rebuyable: string[] } {
     if (room.phase !== "playing" || room.table === null || room.hand === null) return { busted: [], rebuyable: [] };
-    const table =
-      room.hand.result !== null && !room.waitingForRebuy ? engineNextHand(room.table, room.hand.hand).table : room.table;
+    // During an all-in run-out (CLB-117) the result is not public yet, so nobody is busted by it yet.
+    const settled = room.hand.result !== null && room.runOutBoard === null;
+    const table = settled && !room.waitingForRebuy ? engineNextHand(room.table, room.hand.hand).table : room.table;
     // Kicked players still seated until the hand is settled are gone: never busted, never rebuyable.
     const gone = new Set(room.pendingKicks);
     const busted = table.seats.flatMap((s) => (s && s.stack === 0 && !gone.has(s.id) ? [s.id] : []));
@@ -957,9 +1013,20 @@ export class RoomStore {
 
   private finish(room: MutableRoom, how: Pick<GameOver, "reason" | "winner">, table: Table = room.table!): void {
     room.phase = "over";
+    // The night is over: a run-out still going shows the whole board and the result (CLB-117).
+    room.runOutBoard = null;
     room.turn = null;
     room.pausedAt = null;
+    // Rebuys end with the night: a finished room never waits for one (CLB-123) or holds one pending (CLB-125).
+    room.waitingForRebuy = false;
+    room.pendingRebuys = [];
     room.gameOver = { ...how, standings: finalStandings(room, table, room.busts, room.kicked) };
+  }
+
+  /** Make `live` the room's hand. If it ended in an all-in run-out, the run-out starts from the cards already shown. */
+  private setHand(room: MutableRoom, live: LiveHand): void {
+    room.hand = live;
+    room.runOutBoard = live.runOut ? live.runOut.fromBoard : null;
   }
 
   /**

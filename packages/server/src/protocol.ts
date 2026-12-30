@@ -275,6 +275,11 @@ export interface TablePlayerView {
   readonly status: "active" | "allIn" | "folded" | "out";
   /** False while the player's phone is disconnected. The game goes on without waiting for them. */
   readonly connected: boolean;
+  /**
+   * True for a player the host kicked during this hand (CLB-105). They stay in their seat, folded, until
+   * the hand is settled and they leave the table; until then they can't be kicked again.
+   */
+  readonly kicked: boolean;
 }
 
 /** One pot (the main pot or a side pot) and who may win it. */
@@ -324,6 +329,8 @@ export interface TableView {
   readonly turnEndsAt: number | null;
   /** Identifies the current turn (a new one starts after every action), or null when nobody can act. */
   readonly turnId: number | null;
+  /** How long a whole turn lasts, in milliseconds (the room's turn timer setting), for drawing the time left as a share of it. */
+  readonly turnMs: number;
   /** Every seated player, in seat order. */
   readonly players: readonly TablePlayerView[];
   /**
@@ -344,7 +351,27 @@ export interface TableView {
    * next hand; null once blinds have stopped rising). Null while running.
    */
   readonly pausedBlindMsLeft: number | null;
+  /**
+   * Set during an all-in run-out (CLB-117): the betting is over with board cards still to come and
+   * nobody left who can bet. The server then reveals the rest of the board one street at a time, about
+   * RUN_OUT_STREET_MS apart, and sends the hand's result after the river. Null otherwise.
+   * Meanwhile `stage` stays "betting" with nobody to act, and the stacks and pots are the ones at showdown.
+   */
+  readonly runOut: RunOutView | null;
 }
+
+/** An all-in run-out in progress (CLB-117). */
+export interface RunOutView {
+  /**
+   * The hole cards of every player still in the hand (folded hands never), in seat order. Only the table
+   * screen gets them (invariant 21): a phone's table view always has an empty list here, and the phone
+   * finds its own cards in `PlayerView.hole`.
+   */
+  readonly hands: readonly { readonly playerId: string; readonly hole: readonly CardView[] }[];
+}
+
+/** About how long the server waits between the streets of an all-in run-out, in ms (CLB-117). */
+export const RUN_OUT_STREET_MS = 1500;
 
 /** A legal action for the player whose turn it is. Bet/raise min and max are "raise to" totals. */
 export type LegalActionView =
@@ -395,6 +422,13 @@ export interface RevealedHandView {
   readonly category: HandCategory;
   /** The five cards that make the hand. */
   readonly cards: readonly CardView[];
+  /**
+   * The ranks that name the hand, most important first, straight from the engine's ranking (CLB-112),
+   * so screens can say "Two pair, aces and sixes" without working anything out. Rank is 2 to 14 as in
+   * CardView. Pairs, trips and quads: the grouped ranks, then kickers. Straights: just the top card
+   * (5 for A-2-3-4-5). Flushes and high card: all five, highest first.
+   */
+  readonly ranks: readonly number[];
 }
 
 export interface PlayerAmount {

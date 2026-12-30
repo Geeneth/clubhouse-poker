@@ -330,7 +330,8 @@ test("3 players: a showdown result stays on the table until the next hand, and t
   // The shown hands are face up on their seats, with the hand name (CLB-102); the result under the board says who won.
   await expect(page.locator('[data-testid="seat"][data-cards="faceUp"]')).toHaveCount(2);
   expect(await page.getByTestId("seat-hand-name").first().textContent()).toMatch(/^[A-Z]+( [A-Z]+)*$/);
-  expect(await page.getByTestId("result-pot").count()).toBeGreaterThan(0);
+  // The gold banner (CLB-112) says who won what; each pot's winners are listed too when there are side pots.
+  expect(await page.getByTestId("win-line").count()).toBeGreaterThan(0);
   await expect(page.getByTestId("pot-total")).toHaveCount(0);
   // Nobody still shows All-in or Folded once the hand is over.
   expect((await statusTexts(page)).filter((t) => /all-in|folded/i.test(t))).toEqual([]);
@@ -358,7 +359,8 @@ test("3 players: a win by folds names the winner and shows no cards", async ({ b
   const result = page.getByTestId("hand-result");
   await expect(result).toBeVisible();
   await expect(result).toHaveAttribute("data-ended-by", "fold");
-  await expect(page.getByTestId("result-headline")).toContainText("everyone else folded");
+  // The gold banner (CLB-112) names the winner and what they won, with no hand name.
+  await expect(page.getByTestId("win-line")).toHaveText(/^\S+ wins [\d,]+$/);
   await expect(page.locator('[data-testid="seat"][data-cards="faceUp"]')).toHaveCount(0);
   await expect(page.getByTestId("seat-hole-card")).toHaveCount(0);
   expect((await statusTexts(page)).filter((t) => /all-in|folded/i.test(t))).toEqual([]);
@@ -467,7 +469,7 @@ async function expectResultClear(page: Page) {
 /** The seed for the 8-player long-names deal: hand 1 is an 8-hand showdown with one winner and lots of wide "10" cards. */
 const EIGHT_HAND_SEED = 212;
 
-test("8 players with 20-character names: seat names cut off with …, the result headline shrinks then cuts off, nothing overlaps at an 8-hand showdown", async ({ browser }) => {
+test("8 players with 20-character names: seat names cut off with …, the winner banner shrinks then cuts off, nothing overlaps at an 8-hand showdown", async ({ browser }) => {
   // A fixed deal (the server's seeded shuffle), so hand 1 is always the same 8-hand showdown with one winner.
   const server = await startSeededServer(EIGHT_HAND_SEED);
   const { page, context, phones } = await setUp(browser, LONG_NAMES, { stack: 1000, server });
@@ -492,11 +494,13 @@ test("8 players with 20-character names: seat names cut off with …, the result
   await drive(phones, allIn, () => view().handNumber === 1 && view().stage === "complete", observer);
   await expect(page.getByTestId("hand-result")).toBeVisible();
   await expect(page.locator('[data-testid="seat"][data-cards="faceUp"]')).toHaveCount(8);
-  await expect(page.getByTestId("result-pot")).toHaveCount(1);
+  // One pot and one winner: the gold banner (CLB-112) says it all, so no separate pot line.
+  await expect(page.getByTestId("win-line")).toHaveCount(1);
+  await expect(page.getByTestId("result-pot")).toHaveCount(0);
   for (const size of [{ width: 1920, height: 1080 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(size);
     await expectSeatNamesCut(page);
-    await expectNamesFit(page, "result-headline", '[data-testid="hand-result"]');
+    await expectNamesFit(page, "win-line-text", '[data-testid="hand-result"]');
     await expectNoOverlap(page, 8);
     await expectResultClear(page);
     await page.screenshot({ path: `${screenshots}/game-${size.width === 1920 ? 14 : 15}-long-names-result-${size.width}x${size.height}.png` });
@@ -738,6 +742,67 @@ test("the host clicks a seat for a Kick panel: keyboard, Cancel, Escape, clickin
   await context.close();
 });
 
+test("a seat kicked mid-hand shows Kicked, dimmed, and opens no Kick panel until it leaves (CLB-105)", async ({ browser }) => {
+  // The playtest repro: kick Bob mid-hand, click his seat again. It used to open "Kick Bob", and kicking
+  // again showed the host error "That player isn't in this room." next to a seat still at the table.
+  const { page, context, phones } = await setUp(browser, ["Ada", "Bob", "Cy"], { stack: 1000 });
+  const observer = phones[0]!;
+  await observer.waitFor(() => observer.playerView !== null, "hand 1");
+  const dialogs: string[] = [];
+  page.on("dialog", (d) => (dialogs.push(d.message()), void d.dismiss()));
+  // Kick a player who is not the one to act, so the hand goes on with their seat still at the table.
+  const toAct = observer.playerView!.view.table.toAct;
+  const target = phones.slice(1).find((p) => p.playerId !== toAct)!;
+  const name = target === phones[1] ? "Bob" : "Cy";
+  const seat = seatOf(page, target.playerId);
+  await page.getByRole("button", { name: `Options for ${name}` }).click();
+  await expect(page.getByTestId("kick")).toHaveText(`Kick ${name}`);
+  await page.getByTestId("kick").click();
+  await target.waitFor(() => target.closeCode !== null, "the kicked phone to be closed");
+  expect(target.closeCode).toBe(4003);
+
+  // The seat stays until the hand ends, marked as kicked: "Kicked" in the chips box, dimmed like a folded seat.
+  await expect(page.getByTestId("seat")).toHaveCount(3);
+  await expect(seat).toHaveAttribute("data-kicked", "true");
+  await expect(seat.getByTestId("seat-chips-label")).toHaveText("Kicked");
+  await expect(seat).toHaveAttribute("data-cards", "empty");
+  expect((await seatStyle(page, target.playerId, '[data-testid="seat-name"]', ["color"])).color).toBe("rgb(185, 169, 204)");
+  expect((await seatStyle(page, target.playerId, '[data-testid="seat-chips-label"]', ["color"])).color).toBe("rgb(185, 169, 204)");
+  await expect(seat).toHaveAttribute("aria-label", `${name}, kicked`);
+  await expect(seat).toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByRole("button", { name: `Options for ${name}` })).toHaveCount(0);
+
+  await page.screenshot({ path: `${screenshots}/game-28-kicked-seat-1920x1080.png` });
+
+  // Clicking it (and pressing Enter on it) opens no panel, so there is no Kick to press and no host error.
+  // (Playwright won't click an aria-disabled button unless forced; the forced click is still a real mouse click.)
+  await seat.click({ force: true });
+  await expect(page.getByTestId("seat-panel")).toHaveCount(0);
+  await expect(page.getByTestId("kick")).toHaveCount(0);
+  await seat.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByTestId("seat-panel")).toHaveCount(0);
+  await expect(page.getByTestId("host-error")).toHaveCount(0);
+  await expect(page.getByText("That player isn't in this room.")).toHaveCount(0);
+
+  // Other seats still open their panel.
+  await page.getByRole("button", { name: "Options for Ada" }).click();
+  await expect(page.getByTestId("kick")).toHaveText("Kick Ada");
+  await page.getByTestId("seat-panel-cancel").click();
+  await expect(page.getByTestId("seat-panel")).toHaveCount(0);
+
+  // Once the hand is over and the next one is dealt, the kicked seat has left the table.
+  const left = phones.filter((p) => p !== target);
+  await drive(left, (_p, legal) => (find(legal, "check") ? { type: "check" } : { type: "fold" }), () => observer.playerView!.view.table.handNumber >= 2, observer);
+  await observer.waitFor(() => observer.playerView!.view.table.handNumber >= 2, "hand 2");
+  await expect(page.getByTestId("seat")).toHaveCount(2);
+  await expect(seat).toHaveCount(0);
+  await expect(page.locator('[data-testid="seat"][data-kicked="true"]')).toHaveCount(0);
+  await expect(page.getByTestId("host-error")).toHaveCount(0);
+  expect(dialogs).toEqual([]);
+  await context.close();
+});
+
 test("8 players: every seat's panel stays on screen (bottom, sides and top) at both sizes", async ({ browser }) => {
   const { page, context, phones } = await setUp(browser, NAMES, { stack: 1000 });
   await phones[0]!.waitFor(() => phones[0]!.playerView !== null, "hand 1");
@@ -821,6 +886,32 @@ const seatStyle = (page: Page, playerId: string, selector: string, props: string
     return Object.fromEntries(ps.map((p) => [p, style.getPropertyValue(p)]));
   }, props);
 
+/**
+ * Seat names render at weight 800 (CLB-106), in a real bold or heavier face: Chrome reports the font it
+ * actually drew each name with, and a regular face the browser only fakes bold for doesn't count.
+ */
+async function expectHeavySeatNames(page: Page) {
+  const weights = await page.getByTestId("seat-name").evaluateAll((els) => els.map((el) => getComputedStyle(el).fontWeight));
+  expect(weights.length).toBeGreaterThan(0);
+  expect(weights.every((w) => w === "800"), `seat name weights: ${weights.join(", ")}`).toBe(true);
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("DOM.enable");
+    await cdp.send("CSS.enable");
+    const { root } = await cdp.send("DOM.getDocument", { depth: -1 });
+    const { nodeIds } = await cdp.send("DOM.querySelectorAll", { nodeId: root.nodeId, selector: '[data-testid="seat-name"]' });
+    expect(nodeIds.length).toBe(weights.length);
+    for (const nodeId of nodeIds) {
+      const { fonts } = await cdp.send("CSS.getPlatformFontsForNode", { nodeId });
+      // The face that drew most of the name (an emoji in it comes from an emoji font).
+      const main = [...fonts].sort((a, b) => b.glyphCount - a.glyphCount)[0]!;
+      expect(`${main.familyName} ${main.postScriptName ?? ""}`, "seat name drawn in a real bold or heavy face").toMatch(/bold|black|heavy/i);
+    }
+  } finally {
+    await cdp.detach();
+  }
+}
+
 async function screenshotBothSizes(page: Page, name: string, seats: number) {
   for (const size of [{ width: 1920, height: 1080 }, { width: 1440, height: 900 }]) {
     await page.setViewportSize(size);
@@ -847,6 +938,7 @@ test("seat states: turn, blinds, folded, all in, disconnected, showdown and out,
     await expect(page.getByTestId("badge-D")).toHaveCount(1);
     await expect(page.getByTestId("badge-SB")).toHaveCount(1);
     await expect(page.getByTestId("badge-BB")).toHaveCount(1);
+    await expectHeavySeatNames(page);
 
     // The first to act folds, the next goes all in; then it is the third player's turn.
     let folder = "";
@@ -893,6 +985,18 @@ test("seat states: turn, blinds, folded, all in, disconnected, showdown and out,
     }
     await expect(seatOf(page, folder).getByTestId("seat-hole-card")).toHaveCount(0);
     await expect(page.getByTestId("turn-timer")).toHaveCount(0);
+    // The all-in player lost their last chips at this showdown (CLB-106): until the next deal their seat
+    // stays at full strength, cards face up with the hand name, 0 chips and no "Out" yet.
+    const busted = view().players.find((p) => p.id === allIn)!;
+    expect(busted.stack + busted.bet, `seed ${SEAT_STATES_SEED}: the all-in player should lose hand 1`).toBe(0);
+    await expect(seatOf(page, allIn)).toHaveAttribute("data-cards", "faceUp");
+    await expect(seatOf(page, allIn).getByTestId("seat-hole-card")).toHaveCount(2);
+    await expect(seatOf(page, allIn).getByTestId("seat-stack")).toHaveText("0");
+    await expect(seatOf(page, allIn).getByTestId("seat-chips-label")).toHaveCount(0);
+    await expect(seatOf(page, allIn).getByTestId("seat-status")).toHaveCount(0);
+    expect((await seatStyle(page, allIn, ":scope", ["opacity"])).opacity).toBe("1");
+    expect((await seatStyle(page, allIn, '[data-testid="seat-name"]', ["color"])).color).toBe("rgb(248, 244, 236)");
+    expect(view().handNumber, "still hand 1 while the busted seat was checked").toBe(1);
     await screenshotBothSizes(page, "2-showdown", 4);
 
     // Hand 2: the all-in player lost everything and is out: the whole seat faded, "Out" in the chips box.

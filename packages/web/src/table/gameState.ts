@@ -1,6 +1,8 @@
 // What the game view shows, as pure functions of the server's TableView (unit tested without a
 // browser). The page decides nothing about the game: it formats what the server says.
 import type { CardView, HandCategory, HandResultView, PotView, TablePlayerView, TableView } from "@clubhouse/server/protocol";
+import type { FxKeys } from "../lib/liveFx";
+import { RUN_OUT_FX_KEY } from "./runOut";
 
 /** "1:05" for 65 seconds; rounds up so a countdown reads 0:00 only when time is truly up. */
 export function formatClock(ms: number): string {
@@ -14,6 +16,31 @@ export function formatClock(ms: number): string {
 export function turnMsLeft(view: TableView, timeLeft: (deadline: number) => number): number | null {
   if (view.paused) return view.pausedTurnMsLeft;
   return view.turnEndsAt === null ? null : timeLeft(view.turnEndsAt);
+}
+
+/** The last seconds of a turn (CLB-111): the TV bar turns orange and the chips box nudges, the phone edge turns orange and buzzes once. */
+export const TURN_WARN_MS = 10_000;
+
+/**
+ * The share of the turn still left, from 1 (it just started) down to 0 (time's up): the TV turn bar's
+ * scaleX. `msLeft` is turnMsLeft() (so it is frozen while paused) and `turnMs` the view's whole turn length.
+ */
+export function turnShare(msLeft: number, turnMs: number): number {
+  if (!(turnMs > 0)) return 0;
+  return Math.min(1, Math.max(0, msLeft / turnMs));
+}
+
+/** True in the last TURN_WARN_MS of a turn (null: nobody is to act, so no warning). */
+export function turnWarning(msLeft: number | null): boolean {
+  return msLeft !== null && msLeft <= TURN_WARN_MS;
+}
+
+/**
+ * Which second of the warning it is, so the TV chips box nudges once each second; null outside the
+ * warning. While paused the time left is frozen, so this stays the same and the box stops nudging.
+ */
+export function warnSecond(msLeft: number | null): number | null {
+  return turnWarning(msLeft) ? Math.ceil(msLeft! / 1000) : null;
 }
 
 export type BlindClock =
@@ -60,11 +87,18 @@ export function seatBadges(view: TableView, playerId: string): SeatBadge[] {
   return badges;
 }
 
-export function statusText(player: TablePlayerView, view?: Pick<TableView, "stage">): string | null {
+/** What the seat helpers need from the table view: the stage, and whether the night is waiting for a rebuy. */
+export type SeatContext = Pick<TableView, "stage"> & Partial<Pick<TableView, "waitingForRebuy">>;
+
+export function statusText(player: TablePlayerView, view?: SeatContext): string | null {
+  // Kicked mid-hand (CLB-105): the seat stays until the hand is settled, and says so the whole time.
+  if (player.kicked) return "Kicked";
   const over = view?.stage === "complete";
-  // A player who lost their last chips stays "allIn" in the server's view until the next hand; once the
-  // hand is over with nothing left behind, they are out.
-  if (over && player.status === "allIn" && player.stack === 0 && player.bet === 0) return "Out";
+  // A player who lost their last chips at showdown stays "allIn" in the server's view until the next
+  // hand. They stay at full strength, cards face up, while the hand's result is on screen, and are Out
+  // once the next hand is dealt (CLB-106): the server then sends "out". If the next deal instead waits
+  // for a rebuy (one player has every chip), that is the moment the table moves on, so they are Out then.
+  if (over && player.status === "allIn" && player.stack === 0 && player.bet === 0 && view?.waitingForRebuy === true) return "Out";
   switch (player.status) {
     case "folded":
       // Once the hand is over, the fold and the all-in are history: the result says what happened.
@@ -78,8 +112,9 @@ export function statusText(player: TablePlayerView, view?: Pick<TableView, "stag
   }
 }
 
-/** Whether a seat is dimmed as folded: only while the hand is still being played. */
-export function seatFolded(player: TablePlayerView, view: Pick<TableView, "stage">): boolean {
+/** Whether a seat is dimmed as folded: only while the hand is still being played. A kicked seat stays dimmed until it leaves. */
+export function seatFolded(player: TablePlayerView, view: SeatContext): boolean {
+  if (player.kicked) return true;
   return player.status === "folded" && view.stage !== "complete";
 }
 
@@ -158,6 +193,135 @@ export function resultDisplay(result: HandResultView, names: ReadonlyMap<string,
   return { handNumber: result.handNumber, endedBy: result.endedBy, headline, pots, hands, returned };
 }
 
+// ---- The winner moment (CLB-112). Everything here comes from the server's hand result: which cards
+// made the hand (`revealed[].cards`), what the hand is (`category`, `ranks`) and who won what.
+
+const RANK_WORDS: Record<number, readonly [string, string]> = {
+  2: ["two", "twos"],
+  3: ["three", "threes"],
+  4: ["four", "fours"],
+  5: ["five", "fives"],
+  6: ["six", "sixes"],
+  7: ["seven", "sevens"],
+  8: ["eight", "eights"],
+  9: ["nine", "nines"],
+  10: ["ten", "tens"],
+  11: ["jack", "jacks"],
+  12: ["queen", "queens"],
+  13: ["king", "kings"],
+  14: ["ace", "aces"],
+};
+const one = (rank: number | undefined): string => (rank === undefined ? "" : (RANK_WORDS[rank]?.[0] ?? String(rank)));
+const many = (rank: number | undefined): string => (rank === undefined ? "" : (RANK_WORDS[rank]?.[1] ?? `${rank}s`));
+
+/**
+ * The hand's name in words, like "Two pair, aces and sixes", from the server's category and ranks (the
+ * engine's ranks that name the hand, most important first). Only wording: nothing is worked out here.
+ */
+export function handName(category: HandCategory, ranks: readonly number[]): string {
+  const [a, b] = ranks;
+  if (a === undefined) return categoryName(category);
+  switch (category) {
+    case "high-card":
+      return `High card, ${one(a)}`;
+    case "pair":
+      return `Pair of ${many(a)}`;
+    case "two-pair":
+      return `Two pair, ${many(a)} and ${many(b)}`;
+    case "three-of-a-kind":
+      return `Three of a kind, ${many(a)}`;
+    case "straight":
+      return `Straight, ${one(a)} high`;
+    case "flush":
+      return `Flush, ${one(a)} high`;
+    case "full-house":
+      return `Full house, ${many(a)} over ${many(b)}`;
+    case "four-of-a-kind":
+      return `Four of a kind, ${many(a)}`;
+    case "straight-flush":
+      return a === 14 ? "Royal flush" : `Straight flush, ${one(a)} high`;
+  }
+}
+
+/** One card's identity, for matching the server's best-five cards against the board and the shown hands. */
+export const cardKey = (card: CardView): string => `${card.rank}:${card.suit}`;
+
+export interface WinLine {
+  readonly playerId: string;
+  readonly name: string;
+  readonly amount: number;
+  /** The winning hand's name, or null when everyone else folded. */
+  readonly hand: string | null;
+  /** "Dia wins 1,800 · Two pair, aces and sixes", or "Dia wins 1,800" for a win by folds. */
+  readonly text: string;
+}
+
+export interface WinMoment {
+  /** One banner line per winner, in seat order (the server's order). */
+  readonly lines: readonly WinLine[];
+  /**
+   * The cards that lift: every winner's best five, as cardKey()s. Null when no cards lift (a win by
+   * folds): then nothing dims either.
+   */
+  readonly lifted: ReadonlySet<string> | null;
+}
+
+/** What the TV shows for a won hand: the gold banner's lines and which cards lift (the rest dim). */
+export function winMoment(result: HandResultView, names: ReadonlyMap<string, string>): WinMoment {
+  const showdown = result.endedBy === "showdown";
+  const revealed = new Map(result.revealed.map((r) => [r.playerId, r]));
+  const lines = result.winners.map((w) => {
+    const name = names.get(w.playerId) ?? "Someone";
+    const shown = showdown ? revealed.get(w.playerId) : undefined;
+    const hand = shown ? handName(shown.category, shown.ranks) : null;
+    return { playerId: w.playerId, name, amount: w.amount, hand, text: `${name} wins ${formatChips(w.amount)}${hand ? ` · ${hand}` : ""}` };
+  });
+  if (!showdown) return { lines, lifted: null };
+  const lifted = new Set<string>();
+  for (const w of result.winners) for (const card of revealed.get(w.playerId)?.cards ?? []) lifted.add(cardKey(card));
+  return { lines, lifted: lifted.size > 0 ? lifted : null };
+}
+
+/** How a card looks in the winner moment: lifted (one of the winning five), dimmed, or as usual. */
+export function winCardState(moment: WinMoment | null, card: CardView): "lift" | "dim" | null {
+  if (moment?.lifted == null) return null;
+  return moment.lifted.has(cardKey(card)) ? "lift" : "dim";
+}
+
+/** The winner moment's step lengths, in ms (from brand.css, so they're all 0 under reduced motion). */
+export interface WinTimings {
+  /** When the moment starts: once the showdown hands have flipped and the last bets have slid in. */
+  readonly start: number;
+  readonly lift: number;
+  readonly banner: number;
+  readonly fly: number;
+  readonly ring: number;
+}
+
+/** When each step of the winner moment starts, in ms after the result arrived, and when it is all over. */
+export function winTimeline(t: WinTimings): { readonly lift: number; readonly banner: number; readonly fly: number; readonly ring: number; readonly end: number } {
+  const lift = t.start;
+  const banner = lift + t.lift;
+  const fly = banner + t.banner;
+  const ring = fly + t.fly;
+  return { lift, banner, fly, ring, end: ring + t.ring };
+}
+
+/**
+ * When the moment can start, in ms: after the showdown hands that flip live have all flipped (they flip
+ * one after another, `gap` apart, each taking `flip`), and after the last bets have slid in (`sweep`).
+ * In an all-in run-out (CLB-118) the showdown itself waits `after` ms, until the river's flip has finished.
+ */
+export function winStart(liveFlips: number, flip: number, gap: number, sweep: number, after = 0): number {
+  const flips = liveFlips > 0 ? (liveFlips - 1) * gap + flip : 0;
+  return Math.max(after + flips, sweep);
+}
+
+/** What a winner's chips box shows while the pot is still flying to it: their stack before this hand's winnings. */
+export function heldStack(stack: number, won: number): number {
+  return Math.max(0, stack - won);
+}
+
 // ---- Table layout (CLB-104). Everything is in design px on a 1920x1080 screen; the page multiplies by
 // one scale factor, so the layout is the same shape (and never overlaps) at 1440x900 too.
 
@@ -187,6 +351,31 @@ const BOARD_WIDTH = 5 * BOARD_CARD.width + 4 * BOARD_CARD.gap;
  * and the side pot line 22px, under the cards; the hand result takes their place and may use all of it.
  */
 export const MIDDLE: Rect = { x: OVAL.cx - BOARD_WIDTH / 2, y: 368, width: BOARD_WIDTH, height: 280 };
+
+/** Where bet pills slide to at the end of a betting round (CLB-110): the POT number, under the board. */
+export const POT_POINT = { x: OVAL.cx, y: MIDDLE.y + BOARD_CARD.height + 8 + 28 } as const;
+
+/** Where a seat's chips box centre is, from the seat's centre: under the cards (140), name row (32) and two 8px gaps. */
+const CHIPS_CENTRE_Y = -SEAT.height / 2 + 140 + 8 + 32 + 8 + 52 / 2;
+
+/** How far the winner's gold pot pill flies (CLB-112), in design px: from POT_POINT to the seat's chips box. */
+export function potFlyOffset(s: Pick<SeatSlot, "x" | "y">): { readonly x: number; readonly y: number } {
+  return { x: s.x - POT_POINT.x, y: s.y + CHIPS_CENTRE_Y - POT_POINT.y };
+}
+
+/** A typical bet pill's width ("1,000" with the chip icon), for aiming a sliding pill's centre at the pot. */
+const TYPICAL_PILL_WIDTH = 110;
+
+/**
+ * How far a bet pill moves to land on the pot, in design px: from its centre (worked out from its
+ * anchor and which way it grows) to POT_POINT.
+ */
+export function sweepOffset(bet: SeatSlot["bet"]): { readonly x: number; readonly y: number } {
+  const half = BET_PILL.height / 2, halfW = TYPICAL_PILL_WIDTH / 2;
+  const cx = bet.anchor === "left" ? bet.x + halfW : bet.anchor === "right" ? bet.x - halfW : bet.x;
+  const cy = bet.anchor === "top" ? bet.y + half : bet.anchor === "bottom" ? bet.y - half : bet.y;
+  return { x: POT_POINT.x - cx, y: POT_POINT.y - cy };
+}
 
 export type SeatSide = "top" | "bottom" | "left" | "right";
 
@@ -271,8 +460,9 @@ export function seatPanelRect(s: SeatSlot): Rect & { readonly placement: "below"
   return { x, y, width, height, placement: fitsBelow ? "below" : "above" };
 }
 
-/** The seat button's accessible name: "Options for Ada". */
-export const seatOptionsLabel = (nickname: string): string => `Options for ${nickname}`;
+/** The seat button's accessible name: "Options for Ada", or "Ada, kicked" for a kicked seat, which has no options. */
+export const seatOptionsLabel = (nickname: string, kicked = false): string =>
+  kicked ? `${nickname}, kicked` : `Options for ${nickname}`;
 
 /** Whether two boxes overlap (touching edges don't count). */
 export const overlaps = (a: Rect, b: Rect): boolean =>
@@ -291,15 +481,16 @@ export function sidePotLine(pots: readonly PotView[]): string | null {
 export type SeatCards =
   | { readonly kind: "backs" }
   | { readonly kind: "empty" }
-  | { readonly kind: "faceUp"; readonly hole: readonly CardView[]; readonly handName: string };
+  /** `handName` is null for cards shown during an all-in run-out (CLB-118): the hand is named only by the result. */
+  | { readonly kind: "faceUp"; readonly hole: readonly CardView[]; readonly handName: string | null };
 
 export interface SeatDisplay {
   readonly cards: SeatCards;
   /** The pink "ALL IN" banner across the cards. */
   readonly allInBanner: boolean;
-  /** The chips box: the stack, or a word ("All in", "Out") instead of it. */
-  readonly chips: { readonly kind: "amount"; readonly amount: number } | { readonly kind: "label"; readonly text: "All in" | "Out" };
-  /** Name and chips muted (folded while the hand is played). */
+  /** The chips box: the stack, or a word ("All in", "Out", "Kicked") instead of it. */
+  readonly chips: { readonly kind: "amount"; readonly amount: number } | { readonly kind: "label"; readonly text: "All in" | "Out" | "Kicked" };
+  /** Name and chips muted (folded while the hand is played, or kicked). */
   readonly muted: boolean;
   /** The whole seat faded (busted). */
   readonly out: boolean;
@@ -307,17 +498,61 @@ export interface SeatDisplay {
 
 /**
  * How one seat looks, from the table view and the hand result (if it is this hand's). Face-up cards come
- * only from the result's revealed hands, which the server sends to the table only at showdown.
+ * only from the result's revealed hands, which the server sends to the table only at showdown, or from
+ * the hands of an all-in run-out (`runOutHole`, CLB-118), which it sends when the run-out starts. Face-up
+ * cards are never covered by the seat's ALL IN banner.
  */
-export function seatDisplay(player: TablePlayerView, view: Pick<TableView, "stage">, display: ResultDisplay | null): SeatDisplay {
+export function seatDisplay(player: TablePlayerView, view: SeatContext, display: ResultDisplay | null, runOutHole: readonly CardView[] | null = null): SeatDisplay {
   const status = statusText(player, view);
   const shown = display?.endedBy === "showdown" ? display.hands.find((h) => h.playerId === player.id) : undefined;
   const cards: SeatCards = shown
     ? { kind: "faceUp", hole: shown.hole, handName: shown.category.toUpperCase() }
-    : player.status === "folded" || status === "Out"
+    : runOutHole !== null
+      ? { kind: "faceUp", hole: runOutHole, handName: null }
+      : player.status === "folded" || status === "Out" || status === "Kicked"
       ? { kind: "empty" }
       : { kind: "backs" };
   const chips: SeatDisplay["chips"] =
-    status === "All-in" ? { kind: "label", text: "All in" } : status === "Out" ? { kind: "label", text: "Out" } : { kind: "amount", amount: player.stack };
-  return { cards, allInBanner: status === "All-in", chips, muted: seatFolded(player, view), out: status === "Out" };
+    status === "All-in"
+      ? { kind: "label", text: "All in" }
+      : status === "Out" || status === "Kicked"
+        ? { kind: "label", text: status }
+        : { kind: "amount", amount: player.stack };
+  return { cards, allInBanner: status === "All-in" && cards.kind !== "faceUp", chips, muted: seatFolded(player, view), out: status === "Out" };
+}
+
+/** The live-effects key of a seat's bet pill (CLB-110): a new amount on this street is a new pill to pop. */
+export const betFxKey = (view: Pick<TableView, "street">, playerId: string, amount: number): string => `bet:${view.street}:${playerId}:${amount}`;
+
+/**
+ * What the table shows that can arrive with an effect (CLB-109), as keys for the live-effects tracker:
+ * each seat's two card backs in dealing order (seat by seat, starting left of the button), the board
+ * cards, and the hands shown at showdown. Only what the table view and result already say: no extra card data.
+ * Also each bet pill (CLB-110) as "bet:STREET:ID:AMOUNT", so a new bet or a raise that grows a pill pops it.
+ */
+/** The live-effects key of the winner moment (CLB-112). */
+export const WIN_FX_KEY = "win";
+
+export function tableFxKeys(view: TableView, result: HandResultView | null, fromView: boolean): FxKeys {
+  const keys: string[] = [];
+  const n = view.players.length;
+  const start = view.players.findIndex((p) => p.id === view.button) + 1;
+  for (let i = 0; i < n; i++) {
+    const player = view.players[(start + i) % n]!;
+    if (seatDisplay(player, view, null).cards.kind === "backs") keys.push(`deal:${player.id}:0`, `deal:${player.id}:1`);
+  }
+  view.board.forEach((_, i) => keys.push(`board:${i}`));
+  // An all-in run-out (CLB-118): the hands still in flip face up as it starts, under the same keys as the
+  // showdown's, so they don't flip again when the result comes.
+  if (view.runOut !== null) {
+    keys.push(RUN_OUT_FX_KEY);
+    for (const hand of view.runOut.hands) keys.push(`show:${hand.playerId}`);
+  }
+  if (result && result.handNumber === view.handNumber && result.endedBy === "showdown") {
+    for (const hand of result.revealed) keys.push(`show:${hand.playerId}`);
+  }
+  for (const player of view.players) if (player.bet > 0) keys.push(betFxKey(view, player.id, player.bet));
+  // The winner moment (CLB-112): it plays only for a result seen live, never for a reload's snapshot.
+  if (result && result.handNumber === view.handNumber) keys.push(WIN_FX_KEY);
+  return { hand: view.handNumber, fromView, stageComplete: view.stage === "complete", keys };
 }

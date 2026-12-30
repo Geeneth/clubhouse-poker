@@ -1,7 +1,9 @@
 // The phone's your-turn screen (CLB-101) in a real browser: smaller cards, the compact pot bar and boxes,
 // "YOUR TURN" with the timer, one thick bet slider and three buttons. It fits in 750px of height at 390
 // wide (cards at full size), every control is on screen at 375x667, and a player who can only call or
-// go all-in gets an "All-in N" button instead of the slider. Screenshots at 390x844 and 375x667.
+// go all-in gets an "All-in N" button instead of the slider. Every "All-in N" is the chips left, the top
+// of the slider sends the all-in action, and calling a shove is one "Call N" button (CLB-106).
+// Screenshots at 390x844 and 375x667.
 import { mkdirSync } from "node:fs";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { ScriptedTable, ownNetwork } from "../helpers/client";
@@ -16,11 +18,31 @@ const FIT = { width: 390, height: 750 };
 async function openPhone(browser: Browser, code: string, nickname: string): Promise<Page> {
   const context = await browser.newContext({ viewport: BIG, hasTouch: true, extraHTTPHeaders: ownNetwork() });
   const page = await context.newPage();
+  recordActs(page);
   await page.goto(`/play/?code=${code}`);
   await page.getByTestId("join-nickname").fill(nickname);
   await page.getByTestId("join").click();
   await expect(page.getByTestId("my-name")).toHaveText(nickname);
   return page;
+}
+
+/** Every act message each phone sent, as parsed JSON (recorded from before the phone connects). */
+const sentByPage = new Map<Page, { type: string; action: unknown }[]>();
+
+function recordActs(page: Page): void {
+  const sent: { type: string; action: unknown }[] = [];
+  sentByPage.set(page, sent);
+  page.on("websocket", (ws) =>
+    ws.on("framesent", (frame) => {
+      if (typeof frame.payload !== "string") return;
+      try {
+        const m = JSON.parse(frame.payload) as { type: string; action: unknown };
+        if (m.type === "act") sent.push(m);
+      } catch {
+        // Not a JSON message: not an action.
+      }
+    }),
+  );
 }
 
 async function whoseTurn(pages: Page[]): Promise<Page> {
@@ -128,6 +150,7 @@ test("your turn: the slider screen fits 750px at 390 wide and 375x667, with ever
   await table.start();
 
   const actor = await whoseTurn(pages);
+  const sent = sentByPage.get(actor)!;
   await expect(actor.getByTestId("sizer")).toBeVisible();
   await expect(actor.locator('[data-testid^="quick-"]')).toHaveCount(0);
   await expect(actor.getByTestId("act-allIn")).toHaveCount(0);
@@ -145,9 +168,12 @@ test("your turn: the slider screen fits 750px at 390 wide and 375x667, with ever
     await actor.screenshot({ path: `${screenshots}/phone-turn-1-raise-${size.width}x${size.height}.png` });
   }
 
-  // The top of the slider is all-in, and the button says so.
+  // The top of the slider is all-in, and the button says so with the chips left: the same number as the
+  // Chips box (the small blind has 5 in already, so 995, not the raise-to total of 1000).
+  await expect(actor.getByTestId("my-chips")).toHaveText("995");
+  await expect(actor.getByTestId("slider-max")).toHaveText("All-in 995");
   await actor.getByLabel("Bet amount").press("End");
-  await expect(actor.getByTestId("act-raise")).toHaveText("All-in 1000");
+  await expect(actor.getByTestId("act-raise")).toHaveText("All-in 995");
   for (const size of [BIG, SMALL]) {
     await actor.setViewportSize(size);
     await expectControlsOnScreen(actor, size);
@@ -166,20 +192,24 @@ test("your turn: the slider screen fits 750px at 390 wide and 375x667, with ever
   await table.resume();
   await expect(actor.getByTestId("act-raise")).toBeEnabled();
 
-  // Shove: the other player can only call or go all-in, so there's no slider, just "All-in 990".
+  // Shove: the top of the slider sends the all-in action, not a raise to the maximum.
   await actor.getByTestId("act-raise").click();
+  await expect.poll(() => sent.at(-1)?.action).toEqual({ type: "allIn" });
+  // The other player can only call, and calling puts them all in: one "Call 990" button, no slider and
+  // no separate All-in button for the same move.
   const caller = pages.find((p) => p !== actor)!;
   await expect(caller.getByTestId("act-fold")).toBeVisible();
   await expect(caller.getByTestId("amount-range")).toHaveCount(0);
   await expect(caller.getByTestId("sizer")).toHaveCount(0);
-  await expect(caller.getByTestId("act-allIn")).toHaveText("All-in 990");
+  await expect(caller.getByTestId("my-chips")).toHaveText("990");
   await expect(caller.getByTestId("act-call")).toHaveText("Call 990");
+  await expect(caller.getByTestId("act-allIn")).toHaveCount(0);
   for (const size of [BIG, SMALL]) {
     await caller.setViewportSize(size);
     await expectControlsOnScreen(caller, size);
     await caller.screenshot({ path: `${screenshots}/phone-turn-4-all-in-only-${size.width}x${size.height}.png` });
   }
-  await caller.getByTestId("act-allIn").click();
+  await caller.getByTestId("act-call").click();
   await expect(caller.getByTestId("act-fold")).toHaveCount(0);
   table.close();
 });

@@ -3,7 +3,7 @@ import type { GameOverMessage, HandResultView, PlayerView, TablePlayerView } fro
 import { applyResult, applyView, clearResult, emptyHand, handMode, ordinal, rebuyMessage, resultSummary, standingsFor } from "./handState";
 
 function seat(id: string, stack: number, bet = 0, status: TablePlayerView["status"] = "active"): TablePlayerView {
-  return { id, nickname: id === "me" ? "Me" : id, seat: 0, stack, bet, status, connected: true };
+  return { id, nickname: id === "me" ? "Me" : id, seat: 0, stack, bet, status, connected: true, kicked: false };
 }
 
 function view(
@@ -41,11 +41,13 @@ function view(
       toAct: "you",
       turnEndsAt: 1000,
       turnId: 3,
+      turnMs: 30_000,
       players: [over.me ?? seat("me", 980, 20), seat("you", 980, 20)],
       waitingForRebuy: false,
       paused: false,
       pausedTurnMsLeft: null,
       pausedBlindMsLeft: null,
+      runOut: null,
     },
   };
 }
