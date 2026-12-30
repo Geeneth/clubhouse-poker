@@ -8,7 +8,7 @@ import { initialBetFx, trackBets, type BetFxState } from "./betFx";
 import { tableFxKeys } from "./gameState";
 import { liveIndex } from "../lib/liveFx";
 import { runOutFor, trackRunOut, type RunOutState } from "./runOut";
-import { newLiveKeys, shouldTick, SOUND_LEVEL, soundCues, tickSecond, type SoundCue, type SoundTimings } from "./sound";
+import { newLiveKeys, shouldTick, SOUND_LEVEL, soundCues, tickSecond, trackHandEnd, type HandEnd, type SoundCue, type SoundTimings } from "./sound";
 
 function player(id: string, over: Partial<TablePlayerView> = {}): TablePlayerView {
   return { id, nickname: id, seat: 0, stack: 100, bet: 0, status: "active", connected: true, kicked: false, ...over };
@@ -38,15 +38,17 @@ function table(timings: SoundTimings = T) {
   let shown: TableView | null = null;
   let result: HandResultView | null = null;
   let runOut: RunOutState | null = null;
+  let handEnd: HandEnd | null = null;
   const played: SoundCue[][] = [];
   return {
     played,
     send(message: Msg): SoundCue[] {
       if (message.type === "tableView") shown = message.view;
       if (message.type === "handResult") result = message.result;
-      const fxBefore = fx, betsBefore = bets;
+      const fxBefore = fx, betsBefore = bets, handEndBefore = handEnd;
       fx = trackFx(fx, message, shown ? tableFxKeys(shown, result, message.type === "tableView") : null);
       bets = trackBets(bets, message, shown);
+      handEnd = trackHandEnd(handEnd, message, betsBefore.prev, message.type === "tableView" ? shown : null);
       if (message.type === "tableView") runOut = trackRunOut(runOut, shown);
       const inRunOut = shown !== null && runOutFor(runOut, shown.handNumber) !== null;
       const cues = soundCues({
@@ -56,6 +58,8 @@ function table(timings: SoundTimings = T) {
         sweepStarted: bets.sweep !== null && bets.sweep !== betsBefore.sweep,
         runOut: inRunOut,
         runOutRiver: inRunOut && shown ? liveIndex(fx, shown.handNumber, `board:${shown.board.length - 1}`) : null,
+        result: message.type === "handResult" ? message.result : null,
+        handEnd: handEndBefore,
         timings,
       });
       played.push(cues);
@@ -188,6 +192,92 @@ describe("which sound each game event asks for", () => {
     const short = t2.send(tv(view({ ...flop, toAct: null, turnId: 2, currentBet: 0, pot: 80, players: [player("a", { stack: 50 }), player("b", { stack: 0, status: "allIn" }), player("c", { status: "folded" })] })));
     expect(names(short)).toContain("call");
     expect(names(short)).not.toContain("chips");
+  });
+
+  describe("a call or raise that ends the hand on the river (CLB-130)", () => {
+    // The playtester's hand: blinds 5/10, heads-up, a (50 chips) and b (1,950) checked and called to the
+    // river, 20 in the pot. a goes all in for 40; b either calls 40 or raises to 200, which nobody can
+    // answer, so the hand is shown down and paid out at once and b's uncalled 160 comes back. The paid-out
+    // views are the same either way: only the hand's result tells them apart.
+    const board = [card(2), card(3), card(4), card(5), card(9)];
+    const river = { street: "river" as const, board, blinds: { small: 5, big: 10 }, button: "a", smallBlind: "a", bigBlind: "b" };
+    const facing = view({
+      ...river, pot: 20, toAct: "b", turnId: 8, currentBet: 40,
+      players: [player("a", { bet: 40, stack: 0, status: "allIn" }), player("b", { stack: 1940 })],
+    });
+    // b wins either way: 1,940 - 40 + 100 (or 1,940 - 200 + 160 + 100).
+    const ended = view({
+      ...river, stage: "complete", pot: 0, toAct: null, turnId: null, currentBet: 0,
+      players: [player("a", { stack: 0, status: "out" }), player("b", { stack: 2000 })],
+    });
+    const resultFor = (returned: number): HandResultView => ({
+      handNumber: 1, endedBy: "showdown", board, pots: [{ amount: 100, winners: [{ playerId: "b", amount: 100 }] }],
+      winners: [{ playerId: "b", amount: 100 }], returned: returned > 0 ? [{ playerId: "b", amount: returned }] : [],
+      revealed: [
+        { playerId: "a", hole: [card(7), card(8)], category: "high-card", ranks: [9], cards: [] },
+        { playerId: "b", hole: [card(14), card(14)], category: "pair", ranks: [14], cards: [] },
+      ],
+    }) as unknown as HandResultView;
+    const play = (returned: number) => {
+      const t = table();
+      t.send(tv(facing));
+      const view = names(t.send(tv(ended)));
+      const result = names(t.send({ type: "handResult", result: resultFor(returned) }));
+      return { view, result };
+    };
+
+    test("a raise over the all-in sets chips down, not a call", () => {
+      const { view, result } = play(160);
+      expect(view).toContain("clatter");
+      expect([...view, ...result]).not.toContain("call");
+      expect([...view, ...result].filter((n) => n === "chips")).toHaveLength(1);
+      expect(result[0]).toBe("chips");
+    });
+
+    test("a plain call is still a call, once", () => {
+      const { view, result } = play(0);
+      expect([...view, ...result]).not.toContain("chips");
+      expect([...view, ...result].filter((n) => n === "call")).toHaveLength(1);
+      expect(result[0]).toBe("call");
+    });
+
+    test("a fold, a kick or a reconnect's snapshot is neither", () => {
+      // b folds: a wins the pot.
+      const t = table();
+      t.send(tv(facing));
+      t.send(tv(view({ ...ended, players: [player("a", { stack: 100 }), player("b", { stack: 1940, status: "folded" })] })));
+      const folded = names(t.send({ type: "handResult", result: { ...resultFor(0), endedBy: "fold", revealed: [] } }));
+      expect(folded).not.toContain("call");
+      expect(folded).not.toContain("chips");
+      // The host kicks b, which ends the hand.
+      const k = table();
+      k.send(tv(facing));
+      k.send(tv(view({ ...ended, kickedNicknames: [{ playerId: "b", nickname: "b" }], players: [player("a", { stack: 100 }), player("b", { stack: 1940, status: "folded", kicked: true })] })));
+      expect(names(k.send({ type: "handResult", result: resultFor(0) }))).not.toContain("call");
+      // The table screen reconnects to a finished hand: its view and result just appear.
+      const r = table();
+      r.send(tv(facing));
+      r.send({ type: "reconnected" });
+      r.send(tv(ended));
+      const snapshot = names(r.send({ type: "handResult", result: resultFor(160) }));
+      expect(snapshot).not.toContain("chips");
+      expect(snapshot).not.toContain("call");
+    });
+  });
+
+  test("the hand's end is kept until its result, and only for that hand (CLB-130)", () => {
+    const facing = view({ street: "river", toAct: "b", currentBet: 40 });
+    const ended = view({ street: "river", stage: "complete", toAct: null, turnId: null });
+    const end = trackHandEnd(null, { type: "tableView" }, facing, ended);
+    expect(end).toEqual({ before: facing, ended });
+    // A repeat of the paid-out view (a phone dropping, say) keeps it; the result or a reconnect clears it.
+    expect(trackHandEnd(end, { type: "tableView" }, ended, { ...ended, players: [] })).toBe(end);
+    expect(trackHandEnd(end, { type: "handResult" }, ended, null)).toBeNull();
+    expect(trackHandEnd(end, { type: "reconnected" }, ended, null)).toBeNull();
+    // The next hand's deal clears it too, and the middle of a hand never sets it.
+    expect(trackHandEnd(end, { type: "tableView" }, ended, view({ handNumber: 2 }))).toBeNull();
+    expect(trackHandEnd(null, { type: "tableView" }, view(), view({ toAct: "b", turnId: 2 }))).toBeNull();
+    expect(trackHandEnd(null, { type: "tableView" }, null, ended)).toBeNull();
   });
 
   test("a check is two knuckle taps", () => {

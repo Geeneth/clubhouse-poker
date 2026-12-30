@@ -14,7 +14,7 @@
   import { tableFxKeys, turnMsLeft } from "./gameState";
   import { SoundBoard, type SoundSettings } from "../lib/audio";
   import { loadSoundSettings, saveSoundSettings } from "../lib/soundSettings";
-  import { newLiveKeys, shouldTick, soundCues, tickSecond, type SoundTimings } from "./sound";
+  import { newLiveKeys, shouldTick, soundCues, tickSecond, trackHandEnd, type HandEnd, type SoundTimings } from "./sound";
   import { initialState, reduce, sentHostAction, sentSetting, type SettingField } from "./lobbyState";
   import type { BlindSpeed } from "@clubhouse/server/protocol";
 
@@ -31,6 +31,8 @@
   let bets = $state.raw(initialBetFx);
   // This hand's all-in run-out (CLB-118): its hands stay face up through the river, which comes without it.
   let runOut = $state.raw<ReturnType<typeof trackRunOut>>(null);
+  // How the current hand ended, until its result says whether the last action was a call or a raise (CLB-130).
+  let handEnd: HandEnd | null = null;
 
   // Sound on the TV (CLB-114). Silent until the host's first click (browsers block sound before one).
   const savedSound = loadSoundSettings();
@@ -83,10 +85,11 @@
     });
     const offMessage = connection.onMessage((message) => {
       if (message.type === "tableView") clock.sync(message.serverNow);
-      const fxBefore = fx, betsBefore = bets;
+      const fxBefore = fx, betsBefore = bets, handEndBefore = handEnd;
       view = reduce(view, message);
       fx = trackFx(fx, message, view.game ? tableFxKeys(view.game, view.result, message.type === "tableView") : null);
       bets = trackBets(bets, message, view.game);
+      handEnd = trackHandEnd(handEnd, message, betsBefore.prev, message.type === "tableView" ? view.game : null);
       if (message.type === "tableView") runOut = trackRunOut(runOut, view.game);
       const game = view.game;
       const inRunOut = game !== null && runOutFor(runOut, game.handNumber) !== null;
@@ -97,6 +100,8 @@
         sweepStarted: bets.sweep !== null && bets.sweep !== betsBefore.sweep,
         runOut: inRunOut,
         runOutRiver: inRunOut && game ? liveIndex(fx, game.handNumber, `board:${game.board.length - 1}`) : null,
+        result: message.type === "handResult" ? message.result : null,
+        handEnd: handEndBefore,
         timings: timings(),
       })) board.play(cue.sound, cue.delayMs, cue.durationMs);
       if (message.type === "error" || message.type === "roomCreated") creating = false;
