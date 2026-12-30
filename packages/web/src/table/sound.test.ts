@@ -197,6 +197,31 @@ describe("which sound each game event asks for", () => {
     expect(names(cues)).toEqual(["check"]);
   });
 
+  test("a closing check on the river taps whether the checker wins, splits or loses at showdown (CLB-129)", () => {
+    // Heads-up on the river, 40 in the pot, nothing bet: a has checked, and b's check ends the hand, which
+    // is paid out in the same view. The tap must not give away who won before the hands are shown.
+    const board = [card(2), card(3), card(4), card(5), card(9)];
+    const river = { street: "river" as const, board, pot: 40, button: "a", smallBlind: "a", bigBlind: "b" };
+    const facing = view({ ...river, toAct: "b", turnId: 5, players: [player("a", { stack: 80 }), player("b", { stack: 80 })] });
+    const cuesFor = (aStack: number, bStack: number) => {
+      const t = table();
+      t.send(tv(facing));
+      return names(t.send(tv(view({
+        ...river, stage: "complete", toAct: null, turnId: 6, pot: 0,
+        players: [player("a", { stack: aStack }), player("b", { stack: bStack })],
+      }))));
+    };
+    expect(cuesFor(80, 120)).toContain("check"); // b wins
+    expect(cuesFor(100, 100)).toContain("check"); // split
+    expect(cuesFor(120, 80)).toContain("check"); // b loses
+    // Still only a tap: never a call or chips.
+    for (const cues of [cuesFor(80, 120), cuesFor(100, 100), cuesFor(120, 80)]) {
+      expect(cues.filter((n) => n === "check")).toHaveLength(1);
+      expect(cues).not.toContain("call");
+      expect(cues).not.toContain("chips");
+    }
+  });
+
   test("the big blind's check that ends preflop taps too, and the flop flips after it", () => {
     const t = table();
     const players = [player("a", { bet: 2, stack: 98 }), player("b", { bet: 2, stack: 98 }), player("c", { bet: 2, stack: 98 })];
